@@ -1,9 +1,13 @@
 "use client";
 
-import { useRef } from "react";
-import { Menu, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { LogOut, Menu, Ticket, X } from "lucide-react";
+import { api } from "@/lib/api";
 import { t } from "@/lib/content";
 import { Logo } from "./Art";
+import { confirm } from "./ConfirmModal";
 
 const links = [
   { href: "#about", label: t.nav.about },
@@ -13,6 +17,14 @@ const links = [
 export default function Navbar() {
   const menuRef = useRef<HTMLDivElement>(null);
   const closeMenu = () => menuRef.current?.hidePopover();
+  // Paid on this device: show the pass button and Logout. Signed out costs no API call (the proxy answers 401).
+  const [signedIn, setSignedIn] = useState(false);
+  useEffect(() => {
+    api.attendee.me().then(
+      () => setSignedIn(true),
+      () => {},
+    );
+  }, []);
 
   return (
     <header className="nav-lift sticky top-0 z-40 border-b border-line bg-washi">
@@ -34,10 +46,24 @@ export default function Navbar() {
           ))}
         </ul>
 
-        <div className="col-start-3 flex items-center gap-2 justify-self-end sm:gap-3">
-          <a href="#book-seat" className="btn-primary hidden rounded-full px-5 py-2 text-[0.9375rem] sm:inline-flex">
+        <div className="col-start-3 flex items-center gap-1 justify-self-end sm:gap-2">
+          <a href="#book-seat" className="btn-primary hidden rounded-full px-5 py-2 text-[0.9375rem] sm:mr-1 sm:inline-flex">
             {t.nav.reserve}
           </a>
+          {signedIn && (
+            <>
+              <Link
+                href="/my-pass"
+                aria-label={t.nav.myPass}
+                title={t.nav.myPass}
+                className="relative grid size-10 place-items-center rounded-lg text-ink transition-colors hover:bg-surface hover:text-vermilion"
+              >
+                <Ticket className="size-[1.375rem]" aria-hidden="true" />
+                <span aria-hidden="true" className="absolute right-1.5 top-1.5 size-2.5 rounded-full bg-[#1E9E55] ring-2 ring-washi" />
+              </Link>
+              <LogoutButton onDone={() => setSignedIn(false)} />
+            </>
+          )}
           <button
             type="button"
             popoverTarget="site-menu"
@@ -74,5 +100,35 @@ export default function Navbar() {
         </a>
       </div>
     </header>
+  );
+}
+
+/** Ends the attendee session (the API clears the HTTP-only cookie) and goes home. Icon only on phones. */
+export function LogoutButton({ onDone }: { onDone?: () => void }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      aria-label={t.nav.logout}
+      onClick={async () => {
+        const ok = await confirm({ icon: LogOut, title: t.nav.logoutTitle, message: t.nav.logoutBody, confirmLabel: t.nav.logout });
+        if (!ok) return;
+        setBusy(true);
+        try {
+          await api.attendee.logout();
+        } catch {
+          return setBusy(false); // still signed in: let them try again
+        }
+        onDone?.();
+        router.push("/");
+        router.refresh();
+      }}
+      className="inline-flex h-10 items-center gap-1.5 rounded-lg px-2.5 text-[0.9375rem] font-medium text-ink transition-colors hover:bg-surface hover:text-vermilion disabled:cursor-wait disabled:opacity-60 sm:px-3"
+    >
+      <LogOut className="size-5" aria-hidden="true" />
+      <span className="hidden sm:inline">{t.nav.logout}</span>
+    </button>
   );
 }

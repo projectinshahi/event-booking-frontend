@@ -12,10 +12,6 @@ export function Enso({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 400 400" className={className} aria-hidden="true" focusable="false">
       <defs>
-        <filter id={`${id}-brush`} x="-5%" y="-5%" width="110%" height="110%">
-          <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="3" seed="11" result="noise" />
-          <feDisplacementMap in="SourceGraphic" in2="noise" scale="7" />
-        </filter>
         <mask id={`${id}-draw`} maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="400">
           <path
             d={ENSO_CENTER}
@@ -28,7 +24,7 @@ export function Enso({ className }: { className?: string }) {
           />
         </mask>
       </defs>
-      <path d={ENSO_OUTLINE} fill="currentColor" mask={`url(#${id}-draw)`} filter={`url(#${id}-brush)`} />
+      <path d={ENSO_OUTLINE} fill="currentColor" mask={`url(#${id}-draw)`} />
     </svg>
   );
 }

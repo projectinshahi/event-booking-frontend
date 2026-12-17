@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Lora, Press_Start_2P, Roboto, Yuji_Boku } from "next/font/google";
+import { ConfirmHost } from "@/components/ConfirmModal";
 import "./globals.css";
 
 // Blocky pixel face for the WABI-SABI title only.
@@ -13,7 +14,7 @@ const yuji = Yuji_Boku({ weight: "400", preload: false, variable: "--font-yuji" 
 
 const title = "Wabi-Sabi: A One-Day Experiential Learning Workshop | Sirus Art Cafe";
 const description =
-  "Embracing Imperfections. A full-day, theatre-based experiential learning workshop facilitated by M Noushad at Sirus Art Cafe, Calicut, on Thursday, December 24, 2026. Passes from ₹999.";
+  "Embracing Imperfections. A full-day, theatre-based experiential learning workshop facilitated by M Noushad at Sirus Art Cafe, Calicut, on Thursday, December 24, 2026.";
 
 export const metadata: Metadata = {
   title,
@@ -22,7 +23,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#F2EEE5",
+  themeColor: "#F4EFE6",
   viewportFit: "cover",
 };
 
@@ -32,7 +33,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       lang="en"
       className={`${pixel.variable} ${lora.variable} ${roboto.variable} ${yuji.variable}`}
     >
-      <body>{children}</body>
+      <body>
+        {children}
+        <ConfirmHost />
+      </body>
     </html>
   );
 }

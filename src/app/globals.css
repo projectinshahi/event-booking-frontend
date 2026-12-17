@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 @theme {
-  --color-washi: #f2eee5;
+  --color-washi: #f4efe6;
   --color-paper: #f5f1e6;
   --color-surface: #faf7f2;
   --color-line: #e2d9c8;
@@ -148,6 +148,12 @@
   }
   .paper-select::picker-icon {
     display: none;
+  }
+  /* Pass names are set in the admin and can be long: one line, cut with an ellipsis. */
+  .paper-select {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .paper-select::picker(select) {
     margin-block: 4px;
@@ -402,5 +408,60 @@ dialog[open] .hanko {
   /* The SVG glint runs on SMIL, which ignores CSS timing: hide it. */
   .glint {
     display: none;
+  }
+}
+
+/* No page scroll behind the confirm modal. */
+html:has(dialog.confirm-modal[open]) {
+  overflow: hidden;
+}
+/* Confirm modal: scales and fades in over a blurred backdrop. */
+dialog.confirm-modal[open] {
+  animation: confirm-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+dialog.confirm-modal[open]::backdrop {
+  animation: confirm-fade 0.2s ease-out;
+}
+@keyframes confirm-in {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+}
+@keyframes confirm-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Print ticket: only the pass prints, in its colours. On the home page it sits in a translated,
+   clipped slide track, so its ancestors drop their layout rather than the ticket being repositioned. */
+@media print {
+  body:has(.print-ticket) *:not(:has(.print-ticket)):not(.print-ticket):not(.print-ticket *) {
+    display: none !important;
+  }
+  body:has(.print-ticket) *:has(.print-ticket) {
+    position: static !important;
+    transform: none !important;
+    translate: none !important;
+    opacity: 1 !important;
+    overflow: visible !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: none !important;
+  }
+  .print-ticket {
+    width: 26rem;
+  }
+  .print-ticket,
+  .print-ticket * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
 }

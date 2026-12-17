@@ -4,3 +4,5 @@ next-env.d.ts
 *.tsbuildinfo
 .impeccable/review
 .impeccable/mocks
+.env*
+!.env.example
