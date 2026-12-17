@@ -72,6 +72,7 @@ export const t = {
     tierLabel: "Selected Tier",
     seatsLabel: "Seats",
     seatOption: (n: number) => `${n} ${n === 1 ? "Seat" : "Seats"}`,
+    tierSoldOut: (name: string, next: string) => `${name} just sold out, so we've switched you to ${next}.`,
     seatsClamped: (name: string, n: number) => `${name} has ${n} ${n === 1 ? "seat" : "seats"} left, so your booking is set to ${n}.`,
     total: (seats: number, price: string) => `Total for ${seats} ${seats === 1 ? "seat" : "seats"}: ${price}`,
     steps: ["Enter Details", "Verify & Pay", "Your QR Pass"],

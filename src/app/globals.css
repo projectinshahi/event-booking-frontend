@@ -196,6 +196,12 @@ dialog[open] .hanko {
     transform: translateY(16px);
   }
 }
+/* A seat count that changed live (BookingSection): one soft gold wash, fading out. */
+@keyframes seat-flash {
+  from {
+    background-color: color-mix(in srgb, var(--color-gold) 40%, transparent);
+  }
+}
 @keyframes stamp {
   from {
     opacity: 0;

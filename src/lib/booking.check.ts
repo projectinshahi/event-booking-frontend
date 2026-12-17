@@ -23,10 +23,12 @@ assert.equal(passLabel(standard), "Standard Pass (₹1,499)");
 assert.equal(orderLabel(standard, 1), "Standard Pass (₹1,499)");
 assert.equal(orderLabel({ name: "VIP", priceInr: 2499 }, 3), "VIP × 3 (₹7,497)");
 
-// lib/perkIcons.ts is shared with the other Next.js app by copy: both must stay byte-identical.
-const twin = new URL("../../../event-booking-admin/src/lib/perkIcons.ts", import.meta.url);
-if (existsSync(twin)) {
-  assert.equal(readFileSync(new URL("./perkIcons.ts", import.meta.url), "utf8"), readFileSync(twin, "utf8"), "perkIcons.ts differs from event-booking-admin's copy: copy one over the other");
+// Shared with the other Next.js app by copy: each pair must stay byte-identical.
+for (const file of ["lib/perkIcons.ts", "hooks/useLiveUpdates.ts"]) {
+  const twin = new URL(`../../../event-booking-admin/src/${file}`, import.meta.url);
+  if (existsSync(twin)) {
+    assert.equal(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"), readFileSync(twin, "utf8"), `${file} differs from event-booking-admin's copy: copy one over the other`);
+  }
 }
 
 console.log("booking checks passed");

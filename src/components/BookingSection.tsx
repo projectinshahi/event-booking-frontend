@@ -15,11 +15,15 @@ import {
   validateBooking,
   type BookingErrors,
 } from "@/lib/booking";
-import { ApiError, PaymentCancelled, api, loadRazorpay, payWithRazorpay, type Order, type Pass } from "@/lib/api";
+import { API_URL, ApiError, PaymentCancelled, api, loadRazorpay, payWithRazorpay, type Order, type Pass } from "@/lib/api";
+import { useLiveUpdates } from "@/hooks/useLiveUpdates";
 import { PERK_ICON_STROKE, perkIcon } from "@/lib/perkIcons";
 import { CornerCrack } from "./Art";
 
 const RESEND_MS = 60_000;
+/** Seat counts and tier edits, pushed by the booking API (Server-Sent Events). */
+const LIVE_URL = `${API_URL}/api/events/stream`;
+const LIVE_EVENTS = ["passes:updated"];
 /** Matches duration-500 below: focus moves only once a slide has settled. */
 const SLIDE_MS = 500;
 const SLIDE = "duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
@@ -44,6 +48,13 @@ const fieldError = "border-vermilion focus-visible:ring-vermilion/20";
 export default function BookingSection({ passes }: { passes: Pass[] | null }) {
   const onSale = passes?.filter(available) ?? [];
   if (onSale.length) return <Booking passes={passes!} onSale={onSale} />;
+  return <NoneOnSale passes={passes} />;
+}
+
+/** Nothing on sale, or the API was down: a tier coming back (a raised cap, a reopened tier) shows up live. */
+function NoneOnSale({ passes }: { passes: Pass[] | null }) {
+  const router = useRouter();
+  useLiveUpdates(LIVE_URL, LIVE_EVENTS, () => router.refresh());
   return (
     <section id="passes" aria-labelledby="passes-title" className="text-center">
       <h2 id="passes-title" className="text-2xl font-bold tracking-tight md:font-serif md:text-[2rem] md:font-semibold md:uppercase md:tracking-normal">
@@ -59,6 +70,22 @@ export default function BookingSection({ passes }: { passes: Pass[] | null }) {
 const available = (x: Pass) => x.isActive && x.seatsRemaining > 0;
 const seatLimit = (x: Pass) => Math.max(1, Math.min(MAX_SEATS, x.seatsRemaining));
 const TOAST_MS = 4000;
+
+/** "12 seats available", "Only 3 left" or "Sold out". New counts that arrive live wash it gold once, so visitors notice. */
+function SeatsBadge({ pass }: { pass: Pass }) {
+  const soldOut = !available(pass);
+  const text = soldOut ? t.passes.soldOut : t.passes.seatsLeft(pass.seatsRemaining);
+  // React's "previous render" pattern: a different text than last time means fresh counts came in.
+  const [last, setLast] = useState({ text, changed: false });
+  if (last.text !== text) setLast({ text, changed: true });
+  return (
+    <p className={`text-[0.8125rem] font-medium ${!soldOut && pass.seatsRemaining <= 5 ? "text-vermilion" : "text-ink/60"}`}>
+      <span key={text} className={`-mx-1.5 rounded-md px-1.5 py-0.5 ${last.changed ? "animate-[seat-flash_1.6s_ease-out]" : ""}`}>
+        {text}
+      </span>
+    </p>
+  );
+}
 
 function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
   const b = t.booking;
@@ -94,6 +121,21 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
 
   const router = useRouter();
 
+  // Live tiers: router.refresh() re-renders the server-fetched passes in place; typed name, phone and email
+  // stay put. Mid-checkout it waits: the visitor's own order holds seats, so a refresh then could show their
+  // own tier sold out, or end the form under an open Razorpay window. It catches up back on the details step.
+  const inCheckout = flow.step !== "details" || busy !== "";
+  const stale = useRef(false);
+  useLiveUpdates(LIVE_URL, LIVE_EVENTS, () => {
+    if (inCheckout) stale.current = true;
+    else router.refresh();
+  });
+  useEffect(() => {
+    if (inCheckout || !stale.current) return;
+    stale.current = false;
+    router.refresh();
+  }, [inCheckout, router]);
+
   const update = (patch: Partial<typeof data>) => setData((d) => ({ ...d, ...patch }));
   const current = passes.find((x) => x.tierId === data.pass) ?? onSale[0];
   /** A tier with fewer seats left than the seats chosen brings the count down to fit, and says so. */
@@ -103,6 +145,23 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
     if (data.seats > limit) setToast({ id: Date.now(), text: b.seatsClamped(next.name, limit) });
     setData((d) => ({ pass: id, seats: Math.min(d.seats, limit) }));
   };
+  // Fresh counts arrived: the picked tier sold out (switch, and say so) or has fewer seats left than picked.
+  const seen = useRef(passes);
+  useEffect(() => {
+    if (seen.current === passes) return;
+    seen.current = passes;
+    const picked = passes.find((x) => x.tierId === data.pass);
+    if (picked && available(picked)) {
+      const limit = seatLimit(picked);
+      if (data.seats <= limit) return;
+      setToast({ id: Date.now(), text: b.seatsClamped(picked.name, limit) });
+      return update({ seats: limit });
+    }
+    const next = onSale.find((x) => x.tierId === "standard") ?? onSale[0];
+    setToast({ id: Date.now(), text: b.tierSoldOut(picked?.name ?? "Your pass", next.name) });
+    setData((d) => ({ pass: next.tierId, seats: Math.min(d.seats, seatLimit(next)) }));
+  }, [passes]); // only a new tier list triggers this, not seat or tier changes the visitor makes
+
   useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => setToast(null), TOAST_MS);
@@ -297,9 +356,6 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
             const id = pass.tierId;
             const on = data.pass === id;
             const soldOut = !available(pass);
-            const seatsNote = !soldOut && (
-              <p className={`text-[0.8125rem] font-medium ${pass.seatsRemaining <= 5 ? "text-vermilion" : "text-ink/60"}`}>{p.seatsLeft(pass.seatsRemaining)}</p>
-            );
             const price = formatPrice(pass.priceInr);
             const phonePerks = pass.perks.filter((perk) => perk.text.toLowerCase() !== pass.tagline.toLowerCase());
             // Text-only perks line up with the text of the iconed ones, unless no perk has an icon.
@@ -358,7 +414,7 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
                       <span className={`shrink-0 rounded-md px-2 py-0.5 text-base font-bold tabular-nums ${TIER_CHIP[id]}`}>{soldOut ? p.soldOut : price}</span>
                     </div>
                     {pass.tagline && <p className="mt-0.5 text-[0.9375rem] text-ink/75">{pass.tagline}</p>}
-                    {seatsNote}
+                    {!soldOut && <SeatsBadge pass={pass} />}
                     {phonePerks.length > 0 && (
                       <p className="mt-1.5 text-[0.8125rem] leading-snug text-ink/90">
                         {phonePerks.map((perk, i) => (
@@ -376,7 +432,9 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
                 <div className="hidden h-full flex-col px-5 pb-6 pt-7 md:flex lg:px-7">
                   <h3 className="text-center font-serif text-[1.375rem] font-semibold uppercase leading-tight">{pass.name}</h3>
                   <p className="mt-2 text-center text-[2.375rem] font-bold leading-none tabular-nums">{price}</p>
-                  {seatsNote && <div className="mt-2 text-center">{seatsNote}</div>}
+                  <div className="mt-2 text-center">
+                    <SeatsBadge pass={pass} />
+                  </div>
                   {pass.perks.length > 0 && (
                     <ul className="mt-6 grid gap-2 text-[0.9375rem] lg:text-base">
                       {pass.perks.map((perk, i) => {
