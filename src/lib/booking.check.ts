@@ -1,7 +1,7 @@
 // Run: npm run check
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { formatPrice, normalizePhone, orderLabel, passLabel, passLink, passWhatsappUrl, phoneDisplay, validateBooking } from "./booking.ts";
+import { formatPrice, normalizePhone, orderLabel, passLabel, phoneDisplay, validateBooking } from "./booking.ts";
 
 assert.equal(normalizePhone("+91 98986-75423"), "9898675423");
 assert.equal(normalizePhone("09898675423"), "9898675423");
@@ -22,19 +22,6 @@ const standard = { name: "Standard Pass", priceInr: 1499 };
 assert.equal(passLabel(standard), "Standard Pass (₹1,499)");
 assert.equal(orderLabel(standard, 1), "Standard Pass (₹1,499)");
 assert.equal(orderLabel({ name: "VIP", priceInr: 2499 }, 3), "VIP × 3 (₹7,497)");
-
-assert.equal(passLink("https://wabisabi.in", { bookingCode: "WS-DEC24-AB12CD", qrToken: "f00d" }), "https://wabisabi.in/pass/WS-DEC24-AB12CD?t=f00d");
-assert.equal(passLink("https://wabisabi.in", { bookingCode: "WS-DEC24-AB12CD", qrToken: null }), "https://wabisabi.in/pass/WS-DEC24-AB12CD");
-
-const url = passWhatsappUrl(
-  { bookingCode: "WS-DEC24-AB12CD", fullName: "Asha K", passName: "Premium Pass", seats: 2 },
-  "https://wabisabi.in/pass/WS-DEC24-AB12CD",
-);
-assert.ok(url.startsWith("https://wa.me/?text="));
-const text = decodeURIComponent(url.split("text=")[1]);
-for (const line of ["Booking: WS-DEC24-AB12CD", "Name: Asha K", "Pass: Premium Pass × 2", "QR pass: https://wabisabi.in/pass/WS-DEC24-AB12CD"]) {
-  assert.ok(text.includes(line), `missing "${line}"`);
-}
 
 // lib/perkIcons.ts is shared with the other Next.js app by copy: both must stay byte-identical.
 const twin = new URL("../../../event-booking-admin/src/lib/perkIcons.ts", import.meta.url);

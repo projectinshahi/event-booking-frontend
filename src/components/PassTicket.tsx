@@ -2,13 +2,12 @@
 
 import { useRef } from "react";
 import { QRCodeCanvas } from "qrcode.react";
-import { CircleCheck, Clock, Download, MessageCircle, Printer } from "lucide-react";
+import { CircleCheck, Clock, Download, Printer } from "lucide-react";
 import { t } from "@/lib/content";
 import { qrPayload, type Receipt } from "@/lib/api";
-import { TIER_CHIP, formatPrice, passLink, passWhatsappUrl, phoneDisplay } from "@/lib/booking";
+import { TIER_CHIP, formatPrice, phoneDisplay } from "@/lib/booking";
 
-
-/** The Wabi-Sabi digital ticket: scannable QR, booking and payment details, save/share actions. */
+/** The Wabi-Sabi digital ticket: scannable QR, booking and payment details, download and print. */
 export default function PassTicket({ receipt: r }: { receipt: Receipt }) {
   const p = t.pass;
   const qrRef = useRef<HTMLCanvasElement>(null);
@@ -103,29 +102,18 @@ export default function PassTicket({ receipt: r }: { receipt: Receipt }) {
       </article>
 
       {paid && (
-        <div className="mt-4 print:hidden">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <button type="button" onClick={download} className="btn-primary text-base">
+        <div className="print:hidden">
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button type="button" onClick={download} className="inline-flex h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 font-semibold transition-colors bg-vermilion text-white hover:bg-vermilion-dark">
               <Download className="size-5" aria-hidden="true" />
               {p.download}
             </button>
-            {/* Built on click: the page origin isn't known while /pass renders on the server. */}
-            <button
-              type="button"
-              onClick={() => window.open(passWhatsappUrl(r, passLink(location.origin, r)), "_blank", "noopener")}
-              className="inline-flex items-center justify-center gap-2 rounded-[0.625rem] border-2 border-ink px-5 py-3 font-semibold transition-colors hover:bg-ink hover:text-washi"
-            >
-              <MessageCircle className="size-5" aria-hidden="true" />
-              {p.whatsapp}
-            </button>
-          </div>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
-            <span>{p.oneEntry}</span>
-            <button type="button" onClick={() => window.print()} className="inline-flex min-h-10 items-center gap-1.5 underline-offset-2 hover:text-ink hover:underline">
-              <Printer className="size-4" aria-hidden="true" />
+            <button type="button" onClick={() => window.print()} className="inline-flex h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 font-semibold transition-colors border border-ink bg-surface text-ink hover:bg-washi">
+              <Printer className="size-5" aria-hidden="true" />
               {p.print}
             </button>
           </div>
+          <p className="mt-3 text-center text-sm text-muted">{p.oneEntry}</p>
         </div>
       )}
     </div>

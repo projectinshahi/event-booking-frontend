@@ -46,21 +46,3 @@ export function validateBooking(d: Pick<BookingFormData, "fullName" | "phone" | 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email.trim())) errors.email = true;
   return errors;
 }
-
-/** "Save on WhatsApp": the attendee sends their own pass link to a chat of their choice (or themselves). */
-/** A pass page link that opens on any device, as in the pass email: ?t= is the pass's QR token. */
-export const passLink = (origin: string, r: { bookingCode: string; qrToken: string | null }) =>
-  `${origin}/pass/${encodeURIComponent(r.bookingCode)}${r.qrToken ? `?t=${encodeURIComponent(r.qrToken)}` : ""}`;
-
-export function passWhatsappUrl(p: { bookingCode: string; fullName: string; passName: string; seats: number }, url: string): string {
-  const text = [
-    `My Wabi-Sabi workshop pass`,
-    `Booking: ${p.bookingCode}`,
-    `Name: ${p.fullName}`,
-    `Pass: ${p.passName} × ${p.seats}`,
-    `Dec 24, 2026 • Sirus Art Cafe, Calicut`,
-    ``,
-    `QR pass: ${url}`,
-  ].join("\n");
-  return `https://wa.me/?text=${encodeURIComponent(text)}`;
-}
