@@ -14,6 +14,8 @@ export interface Pass {
   /** `icon` is a key of lib/perkIcons.ts; "" or null is a text-only perk. May be empty. */
   perks: { icon?: string | null; text: string }[];
   seatCap: number;
+  /** The most seats one booking can take, set per tier in the admin. Absent from an API older than that. */
+  maxSeatsPerBooking?: number;
   /** False when the organizer paused the tier: shown as sold out. */
   isActive: boolean;
   seatsRemaining: number;

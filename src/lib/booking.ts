@@ -5,7 +5,6 @@ type Priced = { name: string; priceInr: number };
 
 export const PHONE_DISPLAY = "9898675423";
 export const PHONE_TEL = "tel:+919898675423";
-export const MAX_SEATS = 5;
 
 /** Tier colours: the phone price chips and the pass badge. */
 export const TIER_CHIP: Record<PassId, string> = {
@@ -24,13 +23,11 @@ export const orderTotal = (p: Priced, seats: number) => p.priceInr * seats;
 export const orderLabel = (p: Priced, seats: number) =>
   seats === 1 ? passLabel(p) : `${p.name} × ${seats} (${formatPrice(orderTotal(p, seats))})`;
 
-/** Strips spaces, dashes, a leading +91 / 91 / 0, leaving the 10-digit number. */
-export function normalizePhone(raw: string): string {
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
-  if (digits.length === 11 && digits.startsWith("0")) return digits.slice(1);
-  return digits;
-}
+/** What the WhatsApp field lets through as it's typed: digits, spaces and one leading +. */
+export const cleanPhoneInput = (raw: string) => raw.replace(/[^\d+ ]/g, "").replace(/(?!^)\+/g, "");
+
+/** A 10-digit Indian mobile (6-9 first), optionally after +91 or 91; spaces ignored. The API accepts all of these. */
+export const validPhone = (raw: string) => /^(?:\+91|91)?[6-9]\d{9}$/.test(raw.replace(/\s/g, ""));
 
 /** "+919876543210" -> "+91 98765 43210" */
 export const phoneDisplay = (p: string) => p.replace(/^\+91(\d{5})(\d{5})$/, "+91 $1 $2");
@@ -40,8 +37,7 @@ export type BookingErrors = Partial<Record<"fullName" | "phone" | "email", true>
 export function validateBooking(d: Pick<BookingFormData, "fullName" | "phone" | "email">): BookingErrors {
   const errors: BookingErrors = {};
   if (d.fullName.trim().length < 2) errors.fullName = true;
-  // Indian mobile numbers are 10 digits starting 6-9.
-  if (!/^[6-9]\d{9}$/.test(normalizePhone(d.phone))) errors.phone = true;
+  if (!validPhone(d.phone)) errors.phone = true;
   // Catches typos only; the one-time code proves the address is real.
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email.trim())) errors.email = true;
   return errors;

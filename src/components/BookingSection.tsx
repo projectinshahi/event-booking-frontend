@@ -6,12 +6,13 @@ import { AlertCircle, ArrowRight, Check, ChevronDown, Info, Lock, MailCheck, Sta
 import { t } from "@/lib/content";
 import type { BookingFormData, PassId } from "@/lib/content";
 import {
-  MAX_SEATS,
   TIER_CHIP,
   formatPrice,
   orderLabel,
   orderTotal,
   passLabel,
+  cleanPhoneInput,
+  validPhone,
   validateBooking,
   type BookingErrors,
 } from "@/lib/booking";
@@ -21,6 +22,8 @@ import { PERK_ICON_STROKE, perkIcon } from "@/lib/perkIcons";
 import { CornerCrack } from "./Art";
 
 const RESEND_MS = 60_000;
+/** Reuse an unpaid order only this long: well inside the booking API's 15-minute seat hold for a checkout. */
+const ORDER_REUSE_MS = 10 * 60_000;
 /** Seat counts and tier edits, pushed by the booking API (Server-Sent Events). */
 const LIVE_URL = `${API_URL}/api/events/stream`;
 const LIVE_EVENTS = ["passes:updated"];
@@ -34,27 +37,44 @@ type Flow = { step: "details" } | { step: "otp" } | { step: "pay"; token: string
 type Busy = "" | "sending" | "verifying" | "paying" | "confirming" | "redirecting";
 type FocusTarget = "" | "name" | "email" | "otp";
 
-// Every control in the details row is 42px tall, so the row sits on one line on desktop.
-const field =
-  "mt-1.5 block h-[42px] w-full min-w-0 rounded-lg border bg-white px-3 text-base text-ink transition-[border-color,box-shadow] placeholder:text-[#77706A] focus-visible:outline-none focus-visible:ring-2 lg:text-sm";
-const select = "paper-select cursor-pointer appearance-none pr-8";
-const chevron = "pointer-events-none absolute right-2.5 top-1/2 mt-[3px] size-4 -translate-y-1/2 text-ink/70";
+// Every control in the details row, and Send OTP, is 44px tall, so the row sits on one line on desktop.
+const control =
+  "block h-11 w-full min-w-0 rounded-lg border bg-white px-3 text-base text-ink transition-[border-color,box-shadow] placeholder:text-[#77706A] focus-visible:outline-none focus-visible:ring-2 lg:text-sm";
+const field = `mt-1.5 ${control}`;
+// Flex centring: Chrome's styled select (paper-select) otherwise sets its text at the top.
+// The gap above lives on the wrapper, so the chevron centres on the select itself.
+const selectWrap = "relative mt-1.5";
+const select = `${control} paper-select flex cursor-pointer appearance-none items-center py-0 pr-9`;
+const chevron = "pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-ink/70";
 const cta =
   "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-vermilion px-6 text-sm font-semibold uppercase tracking-wide text-white transition-colors hover:bg-vermilion-dark disabled:cursor-wait disabled:opacity-80";
 const fieldOk = "border-[#D6CCBB] focus-visible:border-ink focus-visible:ring-gold/45";
 const fieldError = "border-vermilion focus-visible:ring-vermilion/20";
 
-/** Tiers come from the admin Pass Tiers page (via app/page.tsx); null when the booking API couldn't be reached. */
-export default function BookingSection({ passes }: { passes: Pass[] | null }) {
+/**
+ * Tiers come from the admin Pass Tiers page: rendered by app/page.tsx (null when the booking API couldn't be
+ * reached), then kept current by the live stream, which carries the whole list. It is patched in, so nothing
+ * refetches, nothing flashes and typed details stay put.
+ */
+export default function BookingSection({ passes: rendered }: { passes: Pass[] | null }) {
+  const [passes, setPasses] = useState(rendered);
   const onSale = passes?.filter(available) ?? [];
-  if (onSale.length) return <Booking passes={passes!} onSale={onSale} />;
-  return <NoneOnSale passes={passes} />;
+  // Once the form is up it stays, even if every tier sells out: typed details wait there for seats to free up.
+  const [open, setOpen] = useState(onSale.length > 0);
+  if (!open && onSale.length) setOpen(true);
+  if (open) return <Booking passes={passes!} onSale={onSale} onLive={setPasses} />;
+  return <NoneOnSale passes={passes} onLive={setPasses} />;
 }
 
+/** The pass list a live event carries. A reconnect's bare refetch call has none: the server sends the list itself. */
+const livePasses = (data: unknown) => (data as { passes?: Pass[] } | undefined)?.passes;
+
 /** Nothing on sale, or the API was down: a tier coming back (a raised cap, a reopened tier) shows up live. */
-function NoneOnSale({ passes }: { passes: Pass[] | null }) {
-  const router = useRouter();
-  useLiveUpdates(LIVE_URL, LIVE_EVENTS, () => router.refresh());
+function NoneOnSale({ passes, onLive }: { passes: Pass[] | null; onLive: (passes: Pass[]) => void }) {
+  useLiveUpdates(LIVE_URL, LIVE_EVENTS, (data) => {
+    const next = livePasses(data);
+    if (next) onLive(next);
+  });
   return (
     <section id="passes" aria-labelledby="passes-title" className="text-center">
       <h2 id="passes-title" className="text-2xl font-bold tracking-tight md:font-serif md:text-[2rem] md:font-semibold md:uppercase md:tracking-normal">
@@ -67,9 +87,18 @@ function NoneOnSale({ passes }: { passes: Pass[] | null }) {
   );
 }
 
+/** Drops what a phone number can't contain (letters, symbols, a + past the start), keeping the caret in place. */
+function cleanPhoneField(el: HTMLInputElement) {
+  const clean = cleanPhoneInput(el.value);
+  if (clean === el.value) return;
+  const caret = cleanPhoneInput(el.value.slice(0, el.selectionStart ?? el.value.length)).length;
+  el.value = clean;
+  el.setSelectionRange(caret, caret);
+}
+
 const available = (x: Pass) => x.isActive && x.seatsRemaining > 0;
-const seatLimit = (x: Pass) => Math.max(1, Math.min(MAX_SEATS, x.seatsRemaining));
-const TOAST_MS = 4000;
+/** The seats one booking can take: the tier's own limit (5 from an API older than that), and no more than are left. */
+const seatLimit = (x: Pass) => Math.max(1, Math.min(x.maxSeatsPerBooking ?? 5, x.seatsRemaining));
 
 /** "12 seats available", "Only 3 left" or "Sold out". New counts that arrive live wash it gold once, so visitors notice. */
 function SeatsBadge({ pass }: { pass: Pass }) {
@@ -87,7 +116,7 @@ function SeatsBadge({ pass }: { pass: Pass }) {
   );
 }
 
-function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
+function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; onLive: (passes: Pass[]) => void }) {
   const b = t.booking;
   const p = t.passes;
 
@@ -107,7 +136,8 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
   // The phone bar steps aside while the form itself is on screen.
   const [formInView, setFormInView] = useState(false);
   const [box, setBox] = useState<{ heights: number[]; wide: boolean } | null>(null);
-  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  // Seats brought down to fit a new limit: the count it came down to, or 0 for no note.
+  const [adjusted, setAdjusted] = useState(0);
 
   const formRef = useRef<HTMLFormElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -117,56 +147,48 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
   const panels = useRef<(HTMLDivElement | null)[]>([]);
   const focusAfterSlide = useRef<FocusTarget>("");
   // Closing Checkout and paying again reuses this order, so a retry doesn't hold a second set of seats.
-  const order = useRef<{ key: string; order: Order } | null>(null);
+  const order = useRef<{ key: string; at: number; order: Order } | null>(null);
 
   const router = useRouter();
 
-  // Live tiers: router.refresh() re-renders the server-fetched passes in place; typed name, phone and email
-  // stay put. Mid-checkout it waits: the visitor's own order holds seats, so a refresh then could show their
-  // own tier sold out, or end the form under an open Razorpay window. It catches up back on the details step.
+  // Live tiers, patched in as they arrive. Mid-checkout the latest list waits: the visitor's own order holds
+  // seats, so applying it could show their own tier sold out, or end the form under an open Razorpay window.
+  // It goes in back on the details step.
   const inCheckout = flow.step !== "details" || busy !== "";
-  const stale = useRef(false);
-  useLiveUpdates(LIVE_URL, LIVE_EVENTS, () => {
-    if (inCheckout) stale.current = true;
-    else router.refresh();
+  const held = useRef<Pass[] | null>(null);
+  useLiveUpdates(LIVE_URL, LIVE_EVENTS, (data) => {
+    const next = livePasses(data);
+    if (!next) return;
+    if (inCheckout) held.current = next;
+    else onLive(next);
   });
   useEffect(() => {
-    if (inCheckout || !stale.current) return;
-    stale.current = false;
-    router.refresh();
-  }, [inCheckout, router]);
+    if (inCheckout || !held.current) return;
+    onLive(held.current);
+    held.current = null;
+  }, [inCheckout, onLive]);
 
   const update = (patch: Partial<typeof data>) => setData((d) => ({ ...d, ...patch }));
-  const current = passes.find((x) => x.tierId === data.pass) ?? onSale[0];
-  /** A tier with fewer seats left than the seats chosen brings the count down to fit, and says so. */
+  const current = passes.find((x) => x.tierId === data.pass) ?? passes[0];
+  // The picked tier sold out or was paused: it stays picked, with Seats and Send OTP locked until seats come back.
+  const blocked = available(current) ? "" : current.isActive ? b.soldOutCta : b.unavailableCta;
+  /** A tier that allows fewer seats than chosen brings the count down to fit, and says so. */
   const choose = (id: PassId) => {
-    const next = passes.find((x) => x.tierId === id)!;
-    const limit = seatLimit(next);
-    if (data.seats > limit) setToast({ id: Date.now(), text: b.seatsClamped(next.name, limit) });
+    const limit = seatLimit(passes.find((x) => x.tierId === id)!);
+    setAdjusted(data.seats > limit ? limit : 0);
     setData((d) => ({ pass: id, seats: Math.min(d.seats, limit) }));
   };
-  // Fresh counts arrived: the picked tier sold out (switch, and say so) or has fewer seats left than picked.
+  // Fresh counts or a new per-booking limit arrived: a pick over the limit comes down to fit, and says so.
   const seen = useRef(passes);
   useEffect(() => {
     if (seen.current === passes) return;
     seen.current = passes;
-    const picked = passes.find((x) => x.tierId === data.pass);
-    if (picked && available(picked)) {
-      const limit = seatLimit(picked);
-      if (data.seats <= limit) return;
-      setToast({ id: Date.now(), text: b.seatsClamped(picked.name, limit) });
-      return update({ seats: limit });
-    }
-    const next = onSale.find((x) => x.tierId === "standard") ?? onSale[0];
-    setToast({ id: Date.now(), text: b.tierSoldOut(picked?.name ?? "Your pass", next.name) });
-    setData((d) => ({ pass: next.tierId, seats: Math.min(d.seats, seatLimit(next)) }));
+    const limit = seatLimit(current);
+    if (blocked) return setAdjusted(0); // Sold out / Unavailable on the button says it
+    if (data.seats <= limit) return;
+    setAdjusted(limit);
+    update({ seats: limit });
   }, [passes]); // only a new tier list triggers this, not seat or tier changes the visitor makes
-
-  useEffect(() => {
-    if (!toast) return;
-    const id = setTimeout(() => setToast(null), TOAST_MS);
-    return () => clearTimeout(id);
-  }, [toast]);
   const read = (): BookingFormData => ({
     fullName: nameRef.current?.value ?? "",
     phone: phoneRef.current?.value ?? "",
@@ -181,6 +203,11 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
     if (!submitted) return;
     const next = validateBooking(read());
     setErrors((prev) => (prev.fullName === next.fullName && prev.phone === next.phone && prev.email === next.email ? prev : next));
+  };
+  // The WhatsApp number is also checked on blur, before any submit, and then as it's corrected.
+  const checkPhone = () => {
+    const bad = validPhone(phoneRef.current?.value ?? "") ? undefined : true;
+    setErrors((prev) => (prev.phone === bad ? prev : { ...prev, phone: bad }));
   };
 
   /** Shows field errors and focuses the first one. True when name, phone and email are all fine. */
@@ -275,7 +302,9 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
     try {
       const input = { fullName: d.fullName.trim(), phone: d.phone, email, passTier: d.pass, seats: d.seats };
       const key = JSON.stringify(input);
-      if (order.current?.key !== key) order.current = { key, order: await api.createOrder({ ...input, emailVerificationToken: token }) };
+      if (order.current?.key !== key || Date.now() - order.current.at > ORDER_REUSE_MS) {
+        order.current = { key, at: Date.now(), order: await api.createOrder({ ...input, emailVerificationToken: token }) };
+      }
       const o = order.current.order;
       const r = await payWithRazorpay(o);
       paidCode = o.bookingCode;
@@ -292,16 +321,18 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
       router.push("/my-pass");
       return;
     } catch (e) {
-      if (paidCode) setNotice({ text: b.paidButUnconfirmed, passCode: paidCode }); // the Razorpay webhook will finish it
+      if (e instanceof ApiError && e.status === 409) {
+        // Seats went while they were checking out, at the order, or at a payment that outlived its seat hold
+        // (refunded, the message says): back to the tier and seat pickers. The fresh counts came in live
+        // meanwhile and go in on arrival there.
+        order.current = null;
+        slideTo({ step: "details" }, "");
+        setNotice({ text: e.message });
+      } else if (paidCode) setNotice({ text: b.paidButUnconfirmed, passCode: paidCode }); // the Razorpay webhook will finish it
       else if (e instanceof PaymentCancelled) setNotice({ text: b.payCancelled });
       else if (e instanceof ApiError && e.data.emailUnverified) {
         slideTo({ step: "details" }, "email"); // the 30-minute verification ran out: send a fresh code
         setNotice({ text: e.message });
-      } else if (e instanceof ApiError && e.status === 409) {
-        // Seats went while they were checking out: back to the tier and seat pickers, with fresh counts.
-        slideTo({ step: "details" }, "");
-        setNotice({ text: e.message });
-        router.refresh();
       } else setNotice({ text: (e as Error).message });
     }
     setBusy("");
@@ -516,11 +547,17 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
                         id="phone"
                         name="phone"
                         type="tel"
-                        inputMode="tel"
+                        inputMode="numeric"
                         autoComplete="tel"
                         maxLength={16}
                         placeholder={b.phonePlaceholder}
-                        onInput={recheck}
+                        onInput={(e) => {
+                          cleanPhoneField(e.currentTarget);
+                          if (submitted || errors.phone) checkPhone();
+                        }}
+                        onBlur={(e) => {
+                          if (e.currentTarget.value.trim()) checkPhone(); // an untouched empty field waits for Send OTP
+                        }}
                         aria-invalid={!!errors.phone}
                         aria-describedby={errors.phone ? "phone-error" : undefined}
                         className={`${field} tabular-nums ${errors.phone ? fieldError : fieldOk}`}
@@ -545,8 +582,8 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
                       />
                     </Field>
                     <Field id="pass" label={b.tierLabel}>
-                      <div className="relative">
-                        <select id="pass" value={data.pass} onChange={(e) => choose(e.target.value as PassId)} className={`${field} ${fieldOk} ${select}`}>
+                      <div className={selectWrap}>
+                        <select id="pass" value={data.pass} onChange={(e) => choose(e.target.value as PassId)} className={`${select} ${fieldOk}`}>
                           {passes.map((x) => (
                             <option key={x.tierId} value={x.tierId} disabled={!available(x)}>
                               {available(x) ? passLabel(x) : `${x.name} (${p.soldOut})`}
@@ -557,9 +594,20 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
                       </div>
                     </Field>
                     <Field id="seats" label={b.seatsLabel}>
-                      <div className="relative">
-                        <select id="seats" value={data.seats} onChange={(e) => update({ seats: Number(e.target.value) })} className={`${field} ${fieldOk} ${select} tabular-nums`}>
-                          {Array.from({ length: seatLimit(current) }, (_, i) => i + 1).map((n) => (
+                      <div className={selectWrap}>
+                        <select
+                          id="seats"
+                          value={data.seats}
+                          disabled={!!blocked}
+                          onChange={(e) => {
+                            update({ seats: Number(e.target.value) });
+                            setAdjusted(0);
+                          }}
+                          aria-describedby={adjusted ? "seats-note" : undefined}
+                          className={`${select} ${fieldOk} tabular-nums disabled:cursor-not-allowed disabled:bg-[#F3EFE6] disabled:text-ink/50`}
+                        >
+                          {/* Locked on a sold-out tier, still showing the visitor's pick. */}
+                          {Array.from({ length: blocked ? data.seats : seatLimit(current) }, (_, i) => i + 1).map((n) => (
                             <option key={n} value={n}>
                               {b.seatOption(n)}
                             </option>
@@ -568,11 +616,28 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
                         <ChevronDown className={chevron} aria-hidden="true" />
                       </div>
                     </Field>
-                    <button type="submit" disabled={!!busy} aria-busy={!!busy} className={`${cta} h-[42px]`}>
-                      {busy === "sending" ? b.sending : b.sendOtp}
-                      {!busy && <ArrowRight className="size-4" strokeWidth={2.5} aria-hidden="true" />}
+                    {/* No focus on press: blurring a bad number would show its error and push the row down
+                        before the click lands. The submit check shows it instead. */}
+                    <button
+                      type="submit"
+                      disabled={!!busy || !!blocked}
+                      aria-busy={!!busy}
+                      onMouseDown={(e) => e.preventDefault()}
+                      className={`${cta} h-11 ${blocked ? "cursor-not-allowed! bg-[#8C857C]! opacity-100!" : ""}`}
+                    >
+                      {blocked || (busy === "sending" ? b.sending : b.sendOtp)}
+                      {!busy && !blocked && <ArrowRight className="size-4" strokeWidth={2.5} aria-hidden="true" />}
                     </button>
                   </div>
+                  {/* Kept mounted so screen readers announce it. */}
+                  <p id="seats-note" role="status" className={adjusted ? "mt-2.5 flex items-center gap-1.5 text-sm text-ink/80" : ""}>
+                    {adjusted > 0 && (
+                      <>
+                        <Info className="size-4 shrink-0 text-gold" aria-hidden="true" />
+                        {b.seatsAdjusted(adjusted)}
+                      </>
+                    )}
+                  </p>
                 </div>
 
                 {/* ---- 2. Email code, then Razorpay ---- */}
@@ -605,7 +670,7 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
             )}
           </div>
 
-          {/* Under the card: total and terms on step 1, the resend countdown and total on step 2. */}
+          {/* Under the card: the total, after the resend countdown on step 2. */}
           <p className="mt-3 text-center text-xs text-muted">
             {panel === 1 && otp && flow.step === "otp" && (
               <>
@@ -621,28 +686,9 @@ function Booking({ passes, onSale }: { passes: Pass[]; onSale: Pass[] }) {
               </>
             )}
             <span aria-live="polite">{b.total(data.seats, total)}</span>
-            {panel === 0 && (
-              <>
-                <span className="mx-1.5" aria-hidden="true">•</span>
-                {b.note}
-              </>
-            )}
           </p>
         </form>
       </section>
-
-      {/* Info toast (seats brought down to fit a tier). The live region stays mounted so it is announced. */}
-      <div role="status" className="pointer-events-none fixed inset-x-3 top-[4.75rem] z-50 flex justify-center">
-        {toast && (
-          <p
-            key={toast.id}
-            className="flex max-w-sm items-start gap-2 rounded-xl border border-gold/60 bg-surface px-4 py-3 text-sm text-ink shadow-[0_14px_34px_-14px_rgb(28_27_26/0.45)] motion-safe:animate-[slip-in_0.3s_var(--ease-out-expo)]"
-          >
-            <Info className="mt-px size-4 shrink-0 text-gold" aria-hidden="true" />
-            {toast.text}
-          </p>
-        )}
-      </div>
 
       {/* ---------- Phone: the chosen pass, always one tap from booking ---------- */}
       <div

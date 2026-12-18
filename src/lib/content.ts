@@ -7,7 +7,7 @@ export interface BookingFormData {
   /** Verified by a one-time code before payment; the QR pass is sent here. */
   email: string;
   pass: PassId;
-  /** 1 to MAX_SEATS. */
+  /** 1 up to the tier's per-booking limit, and no more than it has left. */
   seats: number;
 }
 
@@ -29,7 +29,7 @@ export const t = {
     tagline: "Embracing Imperfections",
     description:
       "Exploring the beauty of brokenness, relationships, and unlearning wellness through theater-based experiential learning.",
-    date: "December 24 • Full-Day",
+    date: "December 24",
     venue: "Sirus Art Cafe, Calicut",
     facilitator: "Facilitated by M\u00A0Noushad",
     support: "Support: 9898675423",
@@ -64,20 +64,21 @@ export const t = {
     namePlaceholder: "Enter your full name",
     nameError: "Enter your full name.",
     phoneLabel: "WhatsApp Number",
-    phonePlaceholder: "+91 98765 43210",
-    phoneError: "Enter a 10-digit Indian mobile number, like 98765 43210.",
+    phonePlaceholder: "98765 43210",
+    phoneError: "Enter a valid 10-digit WhatsApp number",
     emailLabel: "Email Address",
     emailPlaceholder: "you@example.com",
     emailError: "Enter a valid email address, like asha@gmail.com.",
     tierLabel: "Selected Tier",
     seatsLabel: "Seats",
     seatOption: (n: number) => `${n} ${n === 1 ? "Seat" : "Seats"}`,
-    tierSoldOut: (name: string, next: string) => `${name} just sold out, so we've switched you to ${next}.`,
-    seatsClamped: (name: string, n: number) => `${name} has ${n} ${n === 1 ? "seat" : "seats"} left, so your booking is set to ${n}.`,
+    seatsAdjusted: (n: number) => `Selection adjusted to ${n} ${n === 1 ? "seat" : "seats"} (max available)`,
     total: (seats: number, price: string) => `Total for ${seats} ${seats === 1 ? "seat" : "seats"}: ${price}`,
     steps: ["Enter Details", "Verify & Pay", "Your QR Pass"],
     stepOf: (n: number, label: string) => `Step ${n} of 3: ${label}`,
     sendOtp: "Send OTP",
+    soldOutCta: "Sold out",
+    unavailableCta: "Unavailable",
     sending: "Sending code…",
     otpSentTo: "Enter the 6-digit code sent to",
     editEmail: "Change email",
@@ -93,7 +94,6 @@ export const t = {
     openingPass: "Opening your pass…",
     payCancelled: "Payment cancelled. Your seats aren't booked yet. Try again when you're ready.",
     paidButUnconfirmed: "Payment received, still confirming it with the bank. Your QR pass will be emailed as soon as it does. Booking code:",
-    note: "Limited seating. 18+ only. No acting experience required.",
   },
   pass: {
     label: "Digital pass",

@@ -1,10 +1,14 @@
 // Run: npm run check
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { formatPrice, normalizePhone, orderLabel, passLabel, phoneDisplay, validateBooking } from "./booking.ts";
+import { cleanPhoneInput, formatPrice, orderLabel, passLabel, phoneDisplay, validPhone, validateBooking } from "./booking.ts";
 
-assert.equal(normalizePhone("+91 98986-75423"), "9898675423");
-assert.equal(normalizePhone("09898675423"), "9898675423");
+for (const ok of ["9898675423", "98986 75423", "+91 98986 75423", "+919898675423", "91 9898675423", "6000000000"]) assert.ok(validPhone(ok), ok);
+for (const bad of ["", "5898675423", "989867542", "98986754231", "09898675423", "+92 9898675423", "+91 98986-75423", "9898a75423"]) {
+  assert.ok(!validPhone(bad), bad);
+}
+assert.equal(cleanPhoneInput("+91 98a98-6+7"), "+91 989867");
+assert.equal(cleanPhoneInput(" +98"), " 98"); // + only as the very first character
 assert.equal(phoneDisplay("+919898675423"), "+91 98986 75423");
 
 const base = { fullName: "Asha K", phone: "+91 98986 75423", email: "asha@gmail.com" };

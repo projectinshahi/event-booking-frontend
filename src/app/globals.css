@@ -162,6 +162,9 @@
     border-radius: 0.5rem;
     background: #fff;
     box-shadow: 0 18px 36px -18px rgb(28 27 26 / 0.45);
+    /* Up to 50 seat options: the list scrolls past 15rem (max-h-60). */
+    max-height: 15rem;
+    overflow-y: auto;
   }
   .paper-select option {
     padding: 0.5rem 0.75rem;
