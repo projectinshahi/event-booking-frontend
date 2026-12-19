@@ -11,7 +11,6 @@ import { confirm } from "./ConfirmModal";
 
 const links = [
   { href: "#about", label: t.nav.about },
-  { href: "#passes", label: t.nav.passes },
 ];
 
 export default function Navbar() {

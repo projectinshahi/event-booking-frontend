@@ -5,13 +5,15 @@ export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:400
 /** The /my-pass session: an HTTP-only cookie on this site, set by /verify-payment through app/api/[...path]. */
 export const ATTENDEE_COOKIE = "ws_user_token";
 
-/** A tier as GET /api/passes sends it, cheapest first. Edited on the admin Pass Tiers page. */
+/** A tier as GET /api/passes sends it, cheapest first. The ticket among them is edited on the admin Ticket Settings page. */
 export interface Pass {
+  /** The one tier the site sells, picked by the booking API. Absent from an API older than that (see ticketOf). */
+  isTicket?: boolean;
   tierId: PassId;
   name: string;
   tagline: string;
   priceInr: number;
-  /** `icon` is a key of lib/perkIcons.ts; "" or null is a text-only perk. May be empty. */
+  /** The ticket features, in the admin's order. `icon` is a key of lib/perkIcons.ts; "" or null: no icon. May be empty. */
   perks: { icon?: string | null; text: string }[];
   seatCap: number;
   /** The most seats one booking can take, set per tier in the admin. Absent from an API older than that. */
@@ -20,6 +22,27 @@ export interface Pass {
   isActive: boolean;
   seatsRemaining: number;
 }
+
+export const FOOD_CATEGORIES = ["Veg", "Non-Veg", "Drinks", "Combos"] as const;
+
+/** A menu item as GET /api/food and the live stream send it, in menu order. Edited on the admin Food Menu page. */
+export interface FoodItem {
+  id: string;
+  name: string;
+  description: string;
+  category: (typeof FOOD_CATEGORIES)[number];
+  /** The green (veg) or red (non-veg) mark. */
+  isVeg: boolean;
+  priceInr: number;
+  /** "" for none. */
+  imageUrl: string;
+  maxPerBooking: number;
+  /** null: no stock limit. */
+  stockRemaining: number | null;
+}
+
+/** A pre-ordered item on a booking: the name and price it was ordered at. */
+export type FoodLine = { name: string; priceInr: number; quantity: number };
 
 export interface Receipt {
   bookingCode: string;
@@ -30,14 +53,29 @@ export interface Receipt {
   passName: string;
   seats: number;
   unitPriceInr: number;
+  /** Absent on receipts from an API older than food pre-orders. */
+  foodItems?: FoodLine[];
+  foodTotalInr?: number;
+  /** Seats and food. */
   totalAmountInr: number;
   paymentStatus: "pending" | "paid" | "failed" | "refunded";
   paymentMethod: string | null;
   razorpayPaymentId: string | null;
   paidAt: string | null;
-  /** Present only once paid: the QR payload's secret. */
-  qrToken: string | null;
+  /** One per seat once paid, each its own QR and check-in; empty until then. */
+  passes: SeatPass[];
+}
+
+export interface SeatPass {
+  /** WS-DEC24-XXXXXX-2 */
+  passCode: string;
+  seatIndex: number;
+  /** The QR payload's secret. */
+  qrToken: string;
+  /** This pass's name on the live stream's check-in events. */
+  key: string;
   checkedIn: boolean;
+  checkedInAt: string | null;
 }
 
 export interface MyPasses {
@@ -53,6 +91,8 @@ export interface CreateOrderInput {
   passTier: PassId;
   seats: number;
   emailVerificationToken: string;
+  /** Ids and quantities only: the API prices them. */
+  foodItems?: { foodItemId: string; quantity: number }[];
 }
 
 export interface Order {
@@ -101,8 +141,8 @@ export const api = {
   },
 };
 
-/** The JSON the pass QR encodes and the door scanner reads. */
-export const qrPayload = (r: Pick<Receipt, "bookingCode" | "qrToken">) => JSON.stringify({ bookingCode: r.bookingCode, qrToken: r.qrToken });
+/** The JSON a pass QR encodes and the door scanner reads. The backend's pass email draws the same. */
+export const qrPayload = (bookingCode: string, p: Pick<SeatPass, "qrToken">) => JSON.stringify({ bookingCode, qrToken: p.qrToken });
 
 // ---------- Razorpay Checkout ----------
 
@@ -141,11 +181,11 @@ export async function payWithRazorpay(order: Order): Promise<RazorpaySuccess> {
       order_id: order.orderId,
       amount: order.amount,
       currency: order.currency,
-      name: "Wabi-Sabi Workshop",
-      description: `${b.passName} × ${b.seats} · Dec 24, Sirus Art Cafe`,
+      name: "Wabi-Sabi Live Sessions",
+      description: `Booking #${order.bookingCode}`,
       prefill: { name: b.fullName, email: b.email, contact: b.phone },
       notes: { bookingCode: order.bookingCode },
-      theme: { color: "#B82925" },
+      theme: { color: "#A32620" },
       handler: resolve,
       // Razorpay shows failures and retries inside its own window; closing it is the only way out.
       modal: { ondismiss: () => reject(new PaymentCancelled()) },

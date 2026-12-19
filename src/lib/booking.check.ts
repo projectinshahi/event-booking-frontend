@@ -1,7 +1,7 @@
 // Run: npm run check
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { cleanPhoneInput, formatPrice, orderLabel, passLabel, phoneDisplay, validPhone, validateBooking } from "./booking.ts";
+import { cleanPhoneInput, formatPrice, orderLabel, phoneDisplay, ticketOf, validPhone, validateBooking } from "./booking.ts";
 
 for (const ok of ["9898675423", "98986 75423", "+91 98986 75423", "+919898675423", "91 9898675423", "6000000000"]) assert.ok(validPhone(ok), ok);
 for (const bad of ["", "5898675423", "989867542", "98986754231", "09898675423", "+92 9898675423", "+91 98986-75423", "9898a75423"]) {
@@ -22,10 +22,18 @@ assert.deepEqual(validateBooking({ ...base, email: "  Asha.K+ws@Example.co.in " 
 
 assert.equal(formatPrice(999), "₹999");
 assert.equal(formatPrice(2499), "₹2,499");
-const standard = { name: "Standard Pass", priceInr: 1499 };
-assert.equal(passLabel(standard), "Standard Pass (₹1,499)");
-assert.equal(orderLabel(standard, 1), "Standard Pass (₹1,499)");
-assert.equal(orderLabel({ name: "VIP", priceInr: 2499 }, 3), "VIP × 3 (₹7,497)");
+assert.equal(orderLabel({ priceInr: 999 }, 1), "1 seat (₹999)");
+assert.equal(orderLabel({ priceInr: 1499 }, 3), "3 seats (₹4,497)");
+
+// The ticket: the tier switched on; with several, the cheapest (listed first) that has seats; else sold out or off.
+const tier = (tierId: string, isActive: boolean, seatsRemaining = 10) => ({ tierId, isActive, seatsRemaining });
+assert.equal(ticketOf([tier("normal", false), tier("standard", true), tier("premium", false)]).tierId, "standard");
+assert.equal(ticketOf([tier("normal", true), tier("standard", true)]).tierId, "normal");
+assert.equal(ticketOf([tier("normal", true, 0), tier("standard", true)]).tierId, "standard");
+assert.equal(ticketOf([tier("normal", true, 0), tier("standard", false)]).tierId, "normal"); // sold out, still the ticket
+assert.equal(ticketOf([tier("normal", false), tier("standard", false)]).tierId, "normal");
+// The API's pick wins: a paused ticket priced above another tier is still the ticket.
+assert.equal(ticketOf([tier("normal", false), { ...tier("standard", false), isTicket: true }]).tierId, "standard");
 
 // Shared with the other Next.js app by copy: each pair must stay byte-identical.
 for (const file of ["lib/perkIcons.ts", "hooks/useLiveUpdates.ts"]) {

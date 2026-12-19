@@ -1,27 +1,28 @@
-import type { BookingFormData, PassId } from "./content";
+import type { BookingFormData } from "./content";
 
-/** The fields of a pass the labels need (lib/api.ts Pass). */
-type Priced = { name: string; priceInr: number };
+/** The field of a pass the labels need (lib/api.ts Pass). */
+type Priced = { priceInr: number };
 
 export const PHONE_DISPLAY = "9898675423";
 export const PHONE_TEL = "tel:+919898675423";
 
-/** Tier colours: the phone price chips and the pass badge. */
-export const TIER_CHIP: Record<PassId, string> = {
-  normal: "bg-[#EAE3D6] text-ink",
-  standard: "bg-gold text-white",
-  premium: "bg-[#2D2A27] text-white",
-};
-
 /** ₹1,499 */
 export const formatPrice = (n: number) => "₹" + n.toLocaleString("en-IN");
-/** Standard Pass (₹1,499) */
-export const passLabel = (p: Priced) => `${p.name} (${formatPrice(p.priceInr)})`;
+/**
+ * The one ticket the page sells, as the booking API marks it (isTicket), so a paused ticket stays the same one.
+ * From an API older than that: the tier switched on (the cheapest with seats left, if several); none on, the first.
+ * Visitors never see tier names.
+ */
+type Sellable = { isTicket?: boolean; isActive: boolean; seatsRemaining: number };
+export const ticketOf = <T extends Sellable>(passes: T[]) =>
+  passes.find((p) => p.isTicket) ?? passes.find((p) => p.isActive && p.seatsRemaining > 0) ?? passes.find((p) => p.isActive) ?? passes[0];
 /** Pass price × seats. */
 export const orderTotal = (p: Priced, seats: number) => p.priceInr * seats;
-/** One seat: "Standard Pass (₹1,499)"; more: "Standard Pass × 2 (₹2,998)". */
-export const orderLabel = (p: Priced, seats: number) =>
-  seats === 1 ? passLabel(p) : `${p.name} × ${seats} (${formatPrice(orderTotal(p, seats))})`;
+/** "1 seat (₹999)", "2 seats (₹1,998)" */
+export const orderLabel = (p: Priced, seats: number) => `${seats} ${seats === 1 ? "seat" : "seats"} (${formatPrice(orderTotal(p, seats))})`;
+
+/** "1× Artisan Sandwich, 2× Masala Chai" */
+export const foodSummary = (lines: { name: string; quantity: number }[]) => lines.map((l) => `${l.quantity}× ${l.name}`).join(", ");
 
 /** What the WhatsApp field lets through as it's typed: digits, spaces and one leading +. */
 export const cleanPhoneInput = (raw: string) => raw.replace(/[^\d+ ]/g, "").replace(/(?!^)\+/g, "");

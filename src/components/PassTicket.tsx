@@ -1,31 +1,82 @@
 "use client";
 
-import { useRef } from "react";
-import { QRCodeCanvas } from "qrcode.react";
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { QRCodeSVG } from "qrcode.react";
 import { CircleCheck, Clock, Download, Printer } from "lucide-react";
 import { t } from "@/lib/content";
-import { qrPayload, type Receipt } from "@/lib/api";
-import { TIER_CHIP, formatPrice, phoneDisplay } from "@/lib/booking";
+import { API_URL, qrPayload, type Receipt, type SeatPass } from "@/lib/api";
+import { foodSummary, formatPrice, phoneDisplay } from "@/lib/booking";
+import { useLiveUpdates } from "@/hooks/useLiveUpdates";
 
-/** The Wabi-Sabi digital ticket: scannable QR, booking and payment details, download and print. */
+const LIVE_URL = `${API_URL}/api/events/stream`;
+const LIVE_EVENTS = ["checkin:updated"];
+// Waiting on its payment, a ticket also follows the seat counts: they move whenever any payment lands.
+const PENDING_EVENTS = ["checkin:updated", "passes:updated"];
+type CheckIn = { pass: string; checkedIn: boolean; checkedInAt: string | null };
+
+/**
+ * The Wabi-Sabi digital ticket: one QR per seat (a swipeable row; each guest walks in on their own), booking and
+ * payment details, and a PNG per pass to forward. The PNG leaves out the buyer's email and phone.
+ */
 export default function PassTicket({ receipt: r }: { receipt: Receipt }) {
   const p = t.pass;
-  const qrRef = useRef<HTMLCanvasElement>(null);
-  const paid = r.paymentStatus === "paid" && r.qrToken;
+  const router = useRouter();
+  const [loaded, setLoaded] = useState(r.passes);
+  const [live, setLive] = useState(r.passes);
+  if (loaded !== r.passes) {
+    // A fresh copy from the server (router.refresh) replaces whatever the stream patched in.
+    setLoaded(r.passes);
+    setLive(r.passes);
+  }
+  // A door scan flips its pass here at once. Events name passes by a key only their own receipt holds; the rest
+  // of the venue's check-ins match nothing and change nothing. Back from a drop or a hidden tab, events may
+  // have been missed: reload the receipt.
+  // Not paid yet: fresh seat counts (a payment somewhere, maybe this one) reload the receipt through its own session,
+  // at most once a second, so it turns into the passes the moment it's paid. The stream itself names no booking.
+  // ponytail: one stream per ticket, so /my-pass with several bookings opens several; share one if that grows.
+  const pending = r.paymentStatus !== "paid";
+  const recheck = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useLiveUpdates(LIVE_URL, pending ? PENDING_EVENTS : LIVE_EVENTS, (data) => {
+    if (!data) return router.refresh();
+    if ("passes" in (data as object)) {
+      recheck.current ??= setTimeout(() => {
+        recheck.current = null;
+        router.refresh();
+      }, 1000);
+      return;
+    }
+    const e = data as CheckIn;
+    setLive((ps) => (ps.some((x) => x.key === e.pass) ? ps.map((x) => (x.key === e.pass ? { ...x, checkedIn: e.checkedIn, checkedInAt: e.checkedInAt } : x)) : ps));
+  });
+  const [shown, setShown] = useState(0);
+  const track = useRef<HTMLUListElement>(null);
+
+  const passes = r.paymentStatus === "paid" ? live : [];
+  const n = passes.length;
+  const inside = passes.filter((x) => x.checkedIn).length;
 
   const rows: [string, string][] = [
     [p.rowName, r.fullName],
     [p.rowEmail, r.email],
     [p.rowPhone, phoneDisplay(r.phone)],
-    [paid ? p.rowPaid : p.rowTotal, formatPrice(r.totalAmountInr)],
+    ...(r.foodItems?.length ? [[p.rowFood, `${foodSummary(r.foodItems)} (${formatPrice(r.foodTotalInr ?? 0)})`] as [string, string]] : []),
+    [n ? p.rowPaid : p.rowTotal, formatPrice(r.totalAmountInr)],
     ...(r.razorpayPaymentId ? [[p.rowPaymentId, r.razorpayPaymentId] as [string, string]] : []),
   ];
 
-  async function download() {
-    const blob = await ticketPng(r, rows, qrRef.current);
-    const url = URL.createObjectURL(blob);
-    Object.assign(document.createElement("a"), { href: url, download: `wabi-sabi-pass-${r.bookingCode}.png` }).click();
+  async function save(pass: SeatPass) {
+    const svg = document.getElementById(`qr-${pass.passCode}`) as SVGSVGElement | null;
+    const url = URL.createObjectURL(await passPng(r, pass, n, svg));
+    Object.assign(document.createElement("a"), { href: url, download: `wabi-sabi-${pass.passCode}.png` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function saveAll() {
+    for (const pass of passes) {
+      await save(pass);
+      await new Promise((ok) => setTimeout(ok, 400)); // one at a time: browsers drop downloads fired together
+    }
   }
 
   return (
@@ -47,12 +98,52 @@ export default function PassTicket({ receipt: r }: { receipt: Receipt }) {
           {p.event} <span className="text-muted">• {p.facilitator}</span>
         </p>
 
-        <div className="flex flex-col items-center px-5 pb-4 pt-5">
-          {paid ? (
-            <div className="rounded-xl border border-line bg-white p-3">
-              <QRCodeCanvas ref={qrRef} value={qrPayload(r)} size={208} level="M" marginSize={1} fgColor="#1C1B1A" title={`QR pass ${r.bookingCode}`} />
+        {n ? (
+          <section aria-labelledby={`passes-${r.bookingCode}`} className="pb-4 pt-4">
+            <div className="flex items-baseline justify-between gap-3 px-5">
+              <h2 id={`passes-${r.bookingCode}`} className="text-sm font-semibold">
+                {p.passesTitle(n)}
+              </h2>
+              <span aria-live="polite" className="text-xs font-semibold text-[#116932]">
+                {inside > 0 && p.arrived(inside, n)}
+              </span>
             </div>
-          ) : (
+            {/* Swiped (or moved by its dots); no scrollbar of its own. */}
+            <ul
+              ref={track}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                setShown(Math.round((el.scrollLeft / Math.max(1, el.scrollWidth - el.clientWidth)) * (n - 1)));
+              }}
+              className={`mt-3 flex snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-5 px-5 pb-2 [scrollbar-width:none] motion-safe:scroll-smooth [&::-webkit-scrollbar]:hidden print:flex-wrap print:overflow-visible ${n === 1 ? "justify-center" : ""}`}
+            >
+              {passes.map((pass) => (
+                <PassPanel key={pass.passCode} receipt={r} pass={pass} total={n} onSave={() => save(pass)} />
+              ))}
+            </ul>
+            {n > 1 && (
+              <div className="mt-1 flex justify-center print:hidden">
+                {passes.map((pass, i) => (
+                  <button
+                    key={pass.passCode}
+                    type="button"
+                    aria-label={`${p.passOf(pass.seatIndex, n)}: ${pass.checkedIn ? p.used : p.valid}`}
+                    aria-current={i === shown ? "true" : undefined}
+                    onClick={() => (track.current?.children[i] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest", inline: "center" })}
+                    className="grid h-6 min-w-6 place-items-center"
+                  >
+                    <span
+                      data-dot={pass.checkedIn ? "in" : "valid"}
+                      className={`block h-2 rounded-full transition-all duration-300 ${i === shown ? "w-5" : "w-2"} ${pass.checkedIn ? "bg-[#116932]" : "bg-gold"}`}
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+            {n > 1 && <p className="mt-1.5 px-5 text-center text-xs text-muted print:hidden">{p.swipe(n)}</p>}
+          </section>
+        ) : (
+          <div className="flex justify-center px-5 pb-2 pt-5">
             <div role="status" className="grid size-[234px] place-items-center rounded-xl border-2 border-dashed border-gold bg-washi p-5 text-center">
               <div>
                 <Clock className="mx-auto size-8 text-gold" aria-hidden="true" />
@@ -60,19 +151,12 @@ export default function PassTicket({ receipt: r }: { receipt: Receipt }) {
                 <p className="mt-1 text-sm text-muted">{p.pendingBody}</p>
               </div>
             </div>
-          )}
-          <p className="mt-3 font-mono text-xl font-bold tracking-[0.06em]">{r.bookingCode}</p>
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-sm">
-            <span className={`rounded-md px-2 py-0.5 font-bold ${TIER_CHIP[r.passTier]}`}>{r.passName}</span>
-            <span className="font-semibold">
-              {t.booking.seatOption(r.seats)}
-            </span>
-            {r.checkedIn && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-[#E6F2E9] px-2 py-0.5 font-semibold text-[#116932]">
-                <CircleCheck className="size-3.5" aria-hidden="true" /> {p.used}
-              </span>
-            )}
           </div>
+        )}
+
+        <div className="flex flex-col items-center px-5 pb-4">
+          <p className="font-mono text-lg font-bold tracking-[0.06em]">{r.bookingCode}</p>
+          <p className="mt-1.5 text-sm font-semibold">{t.booking.seatOption(r.seats)}</p>
         </div>
 
         {/* Perforation, with the ticket's side notches */}
@@ -92,21 +176,21 @@ export default function PassTicket({ receipt: r }: { receipt: Receipt }) {
           <dd className="text-right">
             <span
               className={`rounded-full px-2 py-0.5 text-[0.6875rem] font-bold uppercase tracking-wider ${
-                r.checkedIn ? "bg-ink text-white" : paid ? "bg-[#E6F2E9] text-[#116932]" : "bg-[#FAEFD8] text-[#8A5300]"
+                n ? "bg-[#E6F2E9] text-[#116932]" : "bg-[#FAEFD8] text-[#8A5300]"
               }`}
             >
-              {r.checkedIn ? p.used : paid ? p.confirmed : r.paymentStatus}
+              {inside ? p.arrived(inside, n) : n ? p.confirmed : r.paymentStatus}
             </span>
           </dd>
         </dl>
       </article>
 
-      {paid && (
+      {n > 0 && (
         <div className="print:hidden">
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <button type="button" onClick={download} className="inline-flex h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 font-semibold transition-colors bg-vermilion text-white hover:bg-vermilion-dark">
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
+            <button type="button" onClick={saveAll} className="inline-flex h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 font-semibold transition-colors bg-vermilion text-white hover:bg-vermilion-dark">
               <Download className="size-5" aria-hidden="true" />
-              {p.download}
+              {p.downloadAll(n)}
             </button>
             <button type="button" onClick={() => window.print()} className="inline-flex h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 font-semibold transition-colors border border-ink bg-surface text-ink hover:bg-washi">
               <Printer className="size-5" aria-hidden="true" />
@@ -120,11 +204,57 @@ export default function PassTicket({ receipt: r }: { receipt: Receipt }) {
   );
 }
 
-/** A standalone PNG of the ticket, drawn on a canvas: no screenshot library, and the QR stays pixel-sharp. */
-function ticketPng(r: Receipt, rows: [string, string][], qr: HTMLCanvasElement | null): Promise<Blob> {
+function PassPanel({ receipt: r, pass, total, onSave }: { receipt: Receipt; pass: SeatPass; total: number; onSave: () => void }) {
+  const p = t.pass;
+  const label = p.passOf(pass.seatIndex, total);
+  return (
+    <li
+      aria-label={label}
+      className={`flex shrink-0 snap-center flex-col items-center rounded-xl border border-line bg-white p-3 text-center print:break-inside-avoid ${total > 1 ? "w-[84%]" : "w-full max-w-[18rem]"}`}
+    >
+      <div className="flex w-full items-center justify-between gap-2">
+        <span className="text-[0.6875rem] font-bold uppercase tracking-[0.16em] text-vermilion-dark">{label}</span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-bold uppercase tracking-wider transition-colors duration-300 ${
+            pass.checkedIn ? "bg-[#E6F2E9] text-[#116932]" : "bg-[#FAEFD8] text-[#8A5300]"
+          }`}
+        >
+          {pass.checkedIn && <CircleCheck className="size-3" aria-hidden="true" />}
+          {pass.checkedIn ? p.used : p.valid}
+        </span>
+      </div>
+      <QRCodeSVG
+        id={`qr-${pass.passCode}`}
+        value={qrPayload(r.bookingCode, pass)}
+        size={200}
+        level="M"
+        marginSize={1}
+        fgColor="#1C1B1A"
+        title={`QR ${pass.passCode}`}
+        className={`mt-2 transition-opacity duration-300 ${pass.checkedIn ? "opacity-40" : ""}`}
+      />
+      <p className="mt-2 font-mono text-[0.9375rem] font-bold tracking-[0.04em]">{pass.passCode}</p>
+      <p className="mt-0.5 text-xs text-muted">
+        {r.fullName}
+      </p>
+      <button
+        type="button"
+        onClick={onSave}
+        aria-label={p.saveQrFor(pass.seatIndex, total)}
+        className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-ink/80 text-sm font-semibold transition-colors hover:bg-washi print:hidden"
+      >
+        <Download className="size-4" aria-hidden="true" />
+        {p.saveQr}
+      </button>
+    </li>
+  );
+}
+
+/** One pass as a standalone PNG to forward, drawn on a canvas: no screenshot library, and the QR stays pixel-sharp. */
+function passPng(r: Receipt, pass: SeatPass, total: number, qr: SVGSVGElement | null): Promise<Blob> {
   const W = 720;
+  const H = 1000;
   const pad = 48;
-  const H = 860 + rows.length * 50;
   const c = Object.assign(document.createElement("canvas"), { width: W, height: H });
   const g = c.getContext("2d")!;
   const font = (size: number, weight = 400) => `${weight} ${size}px Roboto, Arial, sans-serif`;
@@ -135,7 +265,7 @@ function ticketPng(r: Receipt, rows: [string, string][], qr: HTMLCanvasElement |
   g.fillRect(0, 0, W, 150);
   g.fillStyle = "#FFFFFF";
   g.font = font(20, 600);
-  g.fillText("DIGITAL PASS", pad, 58);
+  g.fillText(t.pass.passOf(pass.seatIndex, total).toUpperCase(), pad, 58);
   g.font = font(48, 800);
   g.fillText("WABI-SABI", pad, 112);
 
@@ -148,36 +278,37 @@ function ticketPng(r: Receipt, rows: [string, string][], qr: HTMLCanvasElement |
   g.fillStyle = "#FFFFFF";
   g.fillRect(qx - 16, 230, size + 32, size + 32);
   if (qr) {
-    g.imageSmoothingEnabled = false;
-    g.drawImage(qr, qx, 246, size, size);
+    // Whole pixels per module: a stretched screen QR gets soft, uneven modules that door scanners misread.
+    const cells = qr.viewBox.baseVal.width;
+    const k = Math.floor(size / cells);
+    const off = Math.round((size - cells * k) / 2);
+    g.save();
+    g.translate(qx + off, 246 + off);
+    g.scale(k, k);
+    g.fillStyle = "#1C1B1A";
+    g.fill(new Path2D(qr.querySelectorAll("path")[1].getAttribute("d")!));
+    g.restore();
   }
 
   g.textAlign = "center";
   g.fillStyle = "#1C1B1A";
-  g.font = `700 40px ui-monospace, Menlo, Consolas, monospace`;
-  g.fillText(r.bookingCode, W / 2, 735);
+  g.font = `700 38px ui-monospace, Menlo, Consolas, monospace`;
+  g.fillText(pass.passCode, W / 2, 735, W - pad * 2);
   g.font = font(26, 600);
-  g.fillText(`${r.passName} • ${t.booking.seatOption(r.seats)}`, W / 2, 782);
+  g.fillText(r.fullName, W / 2, 782, W - pad * 2);
 
   g.strokeStyle = "#E2D9C8";
   g.setLineDash([10, 8]);
   g.lineWidth = 3;
   g.beginPath();
-  g.moveTo(pad, 815);
-  g.lineTo(W - pad, 815);
+  g.moveTo(pad, 830);
+  g.lineTo(W - pad, 830);
   g.stroke();
 
-  rows.forEach(([k, v], i) => {
-    const y = 870 + i * 50;
-    g.textAlign = "left";
-    g.fillStyle = "#57534E";
-    g.font = font(24);
-    g.fillText(k, pad, y);
-    g.textAlign = "right";
-    g.fillStyle = "#1C1B1A";
-    g.font = font(24, 600);
-    g.fillText(v, W - pad, y, W - pad * 2 - 200);
-  });
+  g.fillStyle = "#57534E";
+  g.font = font(24);
+  g.fillText(`${t.pass.admitsOne} • ${r.bookingCode}`, W / 2, 885);
+  g.fillText(t.pass.oneEntry, W / 2, 925, W - pad * 2);
 
   return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG export failed"))), "image/png"));
 }

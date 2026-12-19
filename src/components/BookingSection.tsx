@@ -2,31 +2,31 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, ArrowRight, Check, ChevronDown, Info, Lock, MailCheck, Star } from "lucide-react";
+import { AlertCircle, ArrowRight, CalendarDays, ChevronDown, Clock, Info, Lock, MailCheck, MapPin } from "lucide-react";
 import { t } from "@/lib/content";
-import type { BookingFormData, PassId } from "@/lib/content";
+import type { BookingFormData } from "@/lib/content";
 import {
-  TIER_CHIP,
   formatPrice,
   orderLabel,
   orderTotal,
-  passLabel,
+  ticketOf,
   cleanPhoneInput,
   validPhone,
   validateBooking,
   type BookingErrors,
 } from "@/lib/booking";
-import { API_URL, ApiError, PaymentCancelled, api, loadRazorpay, payWithRazorpay, type Order, type Pass } from "@/lib/api";
+import { API_URL, ApiError, PaymentCancelled, api, loadRazorpay, payWithRazorpay, type FoodItem, type Order, type Pass } from "@/lib/api";
 import { useLiveUpdates } from "@/hooks/useLiveUpdates";
 import { PERK_ICON_STROKE, perkIcon } from "@/lib/perkIcons";
 import { CornerCrack } from "./Art";
+import FoodModal, { type Cart } from "./FoodModal";
 
 const RESEND_MS = 60_000;
 /** Reuse an unpaid order only this long: well inside the booking API's 15-minute seat hold for a checkout. */
 const ORDER_REUSE_MS = 10 * 60_000;
-/** Seat counts and tier edits, pushed by the booking API (Server-Sent Events). */
+/** Seat counts, tier edits and the food menu, pushed by the booking API (Server-Sent Events). */
 const LIVE_URL = `${API_URL}/api/events/stream`;
-const LIVE_EVENTS = ["passes:updated"];
+const LIVE_EVENTS = ["passes:updated", "food:updated"];
 /** Matches duration-500 below: focus moves only once a slide has settled. */
 const SLIDE_MS = 500;
 const SLIDE = "duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
@@ -37,7 +37,7 @@ type Flow = { step: "details" } | { step: "otp" } | { step: "pay"; token: string
 type Busy = "" | "sending" | "verifying" | "paying" | "confirming" | "redirecting";
 type FocusTarget = "" | "name" | "email" | "otp";
 
-// Every control in the details row, and Send OTP, is 44px tall, so the row sits on one line on desktop.
+// Every field is 44px tall, a comfortable touch target.
 const control =
   "block h-11 w-full min-w-0 rounded-lg border bg-white px-3 text-base text-ink transition-[border-color,box-shadow] placeholder:text-[#77706A] focus-visible:outline-none focus-visible:ring-2 lg:text-sm";
 const field = `mt-1.5 ${control}`;
@@ -47,27 +47,29 @@ const selectWrap = "relative mt-1.5";
 const select = `${control} paper-select flex cursor-pointer appearance-none items-center py-0 pr-9`;
 const chevron = "pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-ink/70";
 const cta =
-  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-vermilion px-6 text-sm font-semibold uppercase tracking-wide text-white transition-colors hover:bg-vermilion-dark disabled:cursor-wait disabled:opacity-80";
+  "inline-flex h-12 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#A32620] px-6 text-sm font-semibold uppercase tracking-wide text-white transition-colors hover:bg-[#8B1E19] disabled:cursor-wait disabled:opacity-80";
 const fieldOk = "border-[#D6CCBB] focus-visible:border-ink focus-visible:ring-gold/45";
 const fieldError = "border-vermilion focus-visible:ring-vermilion/20";
 
 /**
- * Tiers come from the admin Pass Tiers page: rendered by app/page.tsx (null when the booking API couldn't be
+ * Tiers (the one ticket among them) come from the admin Ticket Settings page: rendered by app/page.tsx (null when the booking API couldn't be
  * reached), then kept current by the live stream, which carries the whole list. It is patched in, so nothing
  * refetches, nothing flashes and typed details stay put.
  */
-export default function BookingSection({ passes: rendered }: { passes: Pass[] | null }) {
+export default function BookingSection({ passes: rendered, food: renderedFood }: { passes: Pass[] | null; food: FoodItem[] }) {
   const [passes, setPasses] = useState(rendered);
+  const [food, setFood] = useState(renderedFood);
   const onSale = passes?.filter(available) ?? [];
   // Once the form is up it stays, even if every tier sells out: typed details wait there for seats to free up.
   const [open, setOpen] = useState(onSale.length > 0);
   if (!open && onSale.length) setOpen(true);
-  if (open) return <Booking passes={passes!} onSale={onSale} onLive={setPasses} />;
+  if (open) return <Booking passes={passes!} onLive={setPasses} food={food} onFood={setFood} />;
   return <NoneOnSale passes={passes} onLive={setPasses} />;
 }
 
 /** The pass list a live event carries. A reconnect's bare refetch call has none: the server sends the list itself. */
 const livePasses = (data: unknown) => (data as { passes?: Pass[] } | undefined)?.passes;
+const liveFood = (data: unknown) => (data as { food?: FoodItem[] } | undefined)?.food;
 
 /** Nothing on sale, or the API was down: a tier coming back (a raised cap, a reopened tier) shows up live. */
 function NoneOnSale({ passes, onLive }: { passes: Pass[] | null; onLive: (passes: Pass[]) => void }) {
@@ -76,11 +78,11 @@ function NoneOnSale({ passes, onLive }: { passes: Pass[] | null; onLive: (passes
     if (next) onLive(next);
   });
   return (
-    <section id="passes" aria-labelledby="passes-title" className="text-center">
-      <h2 id="passes-title" className="text-2xl font-bold tracking-tight md:font-serif md:text-[2rem] md:font-semibold md:uppercase md:tracking-normal">
-        {t.passes.heading}
+    <section id="book-seat" aria-labelledby="book-title" className="text-center">
+      <h2 id="book-title" className="text-2xl font-bold tracking-tight md:font-serif md:text-[2rem] md:font-semibold md:uppercase md:tracking-normal">
+        {t.booking.heading}
       </h2>
-      <p id="book-seat" role="status" className="mx-auto mt-5 max-w-xl rounded-xl border border-line bg-surface px-5 py-6 text-[1.0625rem]">
+      <p role="status" className="mx-auto mt-5 max-w-xl rounded-xl border border-line bg-surface px-5 py-6 text-[1.0625rem]">
         {passes ? t.passes.noneOnSale : t.passes.unavailable}
       </p>
     </section>
@@ -100,32 +102,43 @@ const available = (x: Pass) => x.isActive && x.seatsRemaining > 0;
 /** The seats one booking can take: the tier's own limit (5 from an API older than that), and no more than are left. */
 const seatLimit = (x: Pass) => Math.max(1, Math.min(x.maxSeatsPerBooking ?? 5, x.seatsRemaining));
 
-/** "12 seats available", "Only 3 left" or "Sold out". New counts that arrive live wash it gold once, so visitors notice. */
-function SeatsBadge({ pass }: { pass: Pass }) {
-  const soldOut = !available(pass);
-  const text = soldOut ? t.passes.soldOut : t.passes.seatsLeft(pass.seatsRemaining);
+const PILL_TONE = {
+  plenty: ["border-emerald-200 bg-emerald-50 text-emerald-800", "bg-[#1E9E55]"],
+  low: ["border-amber-300 bg-amber-50 text-amber-900", "bg-amber-500"],
+  out: ["border-vermilion/30 bg-vermilion/5 text-vermilion-dark", "bg-vermilion"],
+};
+
+/** "40 seats available" (green), "Only 3 left" (amber) or "Sold out" (red). New counts that arrive live wash it gold once. */
+function SeatsPill({ pass }: { pass: Pass }) {
+  const out = !available(pass);
+  const text = out ? (pass.isActive ? t.passes.soldOut : t.booking.unavailableCta) : t.passes.seatsLeft(pass.seatsRemaining);
   // React's "previous render" pattern: a different text than last time means fresh counts came in.
   const [last, setLast] = useState({ text, changed: false });
   if (last.text !== text) setLast({ text, changed: true });
+  const [tone, dot] = PILL_TONE[out ? "out" : pass.seatsRemaining <= 5 ? "low" : "plenty"];
   return (
-    <p className={`text-[0.8125rem] font-medium ${!soldOut && pass.seatsRemaining <= 5 ? "text-vermilion" : "text-ink/60"}`}>
-      <span key={text} className={`-mx-1.5 rounded-md px-1.5 py-0.5 ${last.changed ? "animate-[seat-flash_1.6s_ease-out]" : ""}`}>
-        {text}
-      </span>
+    <p
+      key={text}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[0.8125rem] font-semibold tabular-nums ${tone} ${last.changed ? "animate-[seat-flash_1.6s_ease-out]" : ""}`}
+    >
+      <span aria-hidden="true" className={`size-2 rounded-full ${dot}`} />
+      {text}
     </p>
   );
 }
 
-function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; onLive: (passes: Pass[]) => void }) {
+function Booking({ passes, onLive, food, onFood }: {
+  passes: Pass[];
+  onLive: (passes: Pass[]) => void;
+  food: FoodItem[];
+  onFood: (food: FoodItem[]) => void;
+}) {
   const b = t.booking;
-  const p = t.passes;
+  const f = t.food;
 
-  // Pass and seats drive the cards, the selects and the phone bar. Name, phone and email stay
-  // uncontrolled, so typing never re-renders the cards; they are read from the inputs when needed.
-  const [data, setData] = useState<Pick<BookingFormData, "pass" | "seats">>(() => ({
-    pass: (onSale.find((x) => x.tierId === "standard") ?? onSale[0]).tierId,
-    seats: 1,
-  }));
+  // Seats drive the select, the total and the phone bar. Name, phone and email stay uncontrolled, so typing
+  // never re-renders the form; they are read from the inputs when needed.
+  const [data, setData] = useState<Pick<BookingFormData, "seats">>({ seats: 1 });
   const [submitted, setSubmitted] = useState(false);
   const [errors, setErrors] = useState<BookingErrors>({});
   const [flow, setFlow] = useState<Flow>({ step: "details" });
@@ -135,7 +148,7 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
   const [notice, setNotice] = useState<{ text: string; passCode?: string } | null>(null);
   // The phone bar steps aside while the form itself is on screen.
   const [formInView, setFormInView] = useState(false);
-  const [box, setBox] = useState<{ heights: number[]; wide: boolean } | null>(null);
+  const [heights, setHeights] = useState<number[] | null>(null);
   // Seats brought down to fit a new limit: the count it came down to, or 0 for no note.
   const [adjusted, setAdjusted] = useState(0);
 
@@ -157,6 +170,8 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
   const inCheckout = flow.step !== "details" || busy !== "";
   const held = useRef<Pass[] | null>(null);
   useLiveUpdates(LIVE_URL, LIVE_EVENTS, (data) => {
+    const menu = liveFood(data);
+    if (menu) return onFood(menu); // never held back: the menu stays live mid-checkout (see `limit`)
     const next = livePasses(data);
     if (!next) return;
     if (inCheckout) held.current = next;
@@ -169,33 +184,65 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
   }, [inCheckout, onLive]);
 
   const update = (patch: Partial<typeof data>) => setData((d) => ({ ...d, ...patch }));
-  const current = passes.find((x) => x.tierId === data.pass) ?? passes[0];
-  // The picked tier sold out or was paused: it stays picked, with Seats and Send OTP locked until seats come back.
-  const blocked = available(current) ? "" : current.isActive ? b.soldOutCta : b.unavailableCta;
-  /** A tier that allows fewer seats than chosen brings the count down to fit, and says so. */
-  const choose = (id: PassId) => {
-    const limit = seatLimit(passes.find((x) => x.tierId === id)!);
-    setAdjusted(data.seats > limit ? limit : 0);
-    setData((d) => ({ pass: id, seats: Math.min(d.seats, limit) }));
-  };
+  // The tier behind the one ticket on sale (see ticketOf); it's sent with the order, never shown by name.
+  const ticket = ticketOf(passes);
+  // Sold out or switched off: Seats and Send OTP lock until seats come back.
+  const blocked = available(ticket) ? "" : ticket.isActive ? b.soldOutCta : b.unavailableCta;
   // Fresh counts or a new per-booking limit arrived: a pick over the limit comes down to fit, and says so.
   const seen = useRef(passes);
   useEffect(() => {
     if (seen.current === passes) return;
     seen.current = passes;
-    const limit = seatLimit(current);
+    const limit = seatLimit(ticket);
     if (blocked) return setAdjusted(0); // Sold out / Unavailable on the button says it
     if (data.seats <= limit) return;
     setAdjusted(limit);
     update({ seats: limit });
-  }, [passes]); // only a new tier list triggers this, not seat or tier changes the visitor makes
+  }, [passes]); // only a new tier list triggers this, not seat changes the visitor makes
   const read = (): BookingFormData => ({
     fullName: nameRef.current?.value ?? "",
     phone: phoneRef.current?.value ?? "",
     email: (emailRef.current?.value ?? "").trim().toLowerCase(),
+    pass: ticket.tierId,
     ...data,
   });
-  const total = formatPrice(orderTotal(current, data.seats));
+  // Food pre-order (the menu between email verification and Razorpay).
+  const [cart, setCart] = useState<Cart>({});
+  const [foodOpen, setFoodOpen] = useState(false);
+  const [foodNotice, setFoodNotice] = useState("");
+  // Food in the visitor's own unpaid order holds stock, so the live counts already leave it out: add it back.
+  const [ownFood, setOwnFood] = useState<Cart>({});
+  const limit = (i: FoodItem) => Math.min(i.maxPerBooking, i.stockRemaining === null ? Infinity : i.stockRemaining + (ownFood[i.id] ?? 0));
+  const setQty = (id: string, qty: number) => {
+    setCart(({ [id]: _, ...rest }) => (qty > 0 ? { ...rest, [id]: qty } : rest));
+    setFoodNotice("");
+  };
+  const priceOf = (lines: Cart) => Object.entries(lines).reduce((sum, [id, n]) => sum + n * (food.find((i) => i.id === id)?.priceInr ?? 0), 0);
+  const foodCount = Object.values(cart).reduce((sum, n) => sum + n, 0);
+  const foodTotal = priceOf(cart);
+  // A new menu (live): picks it no longer allows come down or off, and the menu says so. Never closes it.
+  const seenFood = useRef(food);
+  useEffect(() => {
+    const before = seenFood.current;
+    if (before === food) return;
+    seenFood.current = food;
+    let note = "";
+    const next = { ...cart };
+    for (const [id, qty] of Object.entries(cart)) {
+      const item = food.find((i) => i.id === id);
+      const max = item ? limit(item) : 0;
+      if (qty <= max) continue;
+      note = !item ? f.gone(before.find((i) => i.id === id)?.name ?? "An item") : max ? f.clamped(item.name, max) : f.soldOutNow(item.name);
+      if (max) next[id] = max;
+      else delete next[id];
+    }
+    if (!note) return;
+    setCart(next);
+    setFoodNotice(note);
+  }, [food]); // only a new menu triggers this, not the visitor's own picks
+
+  const seatTotal = orderTotal(ticket, data.seats);
+  const total = formatPrice(seatTotal + foodTotal);
   const panel = flow.step === "details" ? 0 : 1;
 
   // After the first submit, errors update as the visitor fixes them, re-rendering only when one flips.
@@ -229,18 +276,14 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
     return () => io.disconnect();
   }, []);
 
-  // Panel heights drive the viewport height. Panels sit side by side, so without this the card
-  // would always be as tall as the QR pass.
+  // Panel heights drive the viewport height: panels sit side by side, so without this the card would always be
+  // as tall as the taller step.
   useEffect(() => {
-    const wide = matchMedia("(min-width: 64rem)");
-    const measure = () => setBox({ heights: panels.current.map((el) => el?.offsetHeight ?? 0), wide: wide.matches });
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(() => setHeights(panels.current.map((el) => el?.offsetHeight ?? 0)));
     for (const el of panels.current) if (el) ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // Desktop (lg, where each step is one row): both steps share one height, so sliding never moves the page.
-  // Smaller screens give each step its own height.
-  const viewportHeight = box && (box.wide ? Math.max(box.heights[0], box.heights[1]) : box.heights[panel]);
+  const viewportHeight = heights?.[panel];
 
   // Focus moves only after a slide settles: focusing mid-slide would scroll the clipped track.
   useEffect(() => {
@@ -291,21 +334,32 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
       return;
     }
     setFlow({ step: "pay", token });
-    await pay(email, token); // straight on to checkout
+    if (!food.length) return void (await pay(email, token)); // no menu: straight on to checkout
+    setBusy("");
+    setFoodOpen(true);
   }
 
-  async function pay(email: string, token: string) {
+  /** `items`: from the food menu (which stays open until the order exists). Without: no menu on sale. */
+  async function pay(email: string, token: string, items?: Cart) {
     const d = read();
     setBusy("paying");
     setNotice(null);
+    setFoodNotice("");
     let paidCode = "";
+    let checkoutOpen = false;
     try {
-      const input = { fullName: d.fullName.trim(), phone: d.phone, email, passTier: d.pass, seats: d.seats };
-      const key = JSON.stringify(input);
+      const lines = items ?? {};
+      const foodItems = Object.entries(lines).map(([foodItemId, quantity]) => ({ foodItemId, quantity }));
+      const input = { fullName: d.fullName.trim(), phone: d.phone, email, passTier: d.pass, seats: d.seats, foodItems };
+      // The expected total too: a price changed since the last order makes a new one, never a stale charge.
+      const key = JSON.stringify({ ...input, total: orderTotal(ticket, d.seats) + priceOf(lines) });
       if (order.current?.key !== key || Date.now() - order.current.at > ORDER_REUSE_MS) {
         order.current = { key, at: Date.now(), order: await api.createOrder({ ...input, emailVerificationToken: token }) };
+        setOwnFood(lines);
       }
       const o = order.current.order;
+      setFoodOpen(false); // Razorpay opens in its own layer, which can't sit above a modal dialog
+      checkoutOpen = true;
       const r = await payWithRazorpay(o);
       paidCode = o.bookingCode;
       setBusy("confirming");
@@ -321,19 +375,29 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
       router.push("/my-pass");
       return;
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
+      if (e instanceof ApiError && e.status === 409 && e.data.food) {
+        // The menu moved under them (sold out, a smaller limit, paused): fresh counts in, and the menu (re)opens
+        // to fix the order. Seats, details and the rest of the order stay.
+        onFood(e.data.food as FoodItem[]);
+        setFoodOpen(true);
+        setFoodNotice(e.message);
+      } else if (e instanceof ApiError && e.status === 409) {
         // Seats went while they were checking out, at the order, or at a payment that outlived its seat hold
         // (refunded, the message says): back to the tier and seat pickers. The fresh counts came in live
         // meanwhile and go in on arrival there.
         order.current = null;
+        setOwnFood({});
+        setFoodOpen(false);
         slideTo({ step: "details" }, "");
         setNotice({ text: e.message });
       } else if (paidCode) setNotice({ text: b.paidButUnconfirmed, passCode: paidCode }); // the Razorpay webhook will finish it
       else if (e instanceof PaymentCancelled) setNotice({ text: b.payCancelled });
       else if (e instanceof ApiError && e.data.emailUnverified) {
+        setFoodOpen(false);
         slideTo({ step: "details" }, "email"); // the 30-minute verification ran out: send a fresh code
         setNotice({ text: e.message });
-      } else setNotice({ text: (e as Error).message });
+      } else if (items && !checkoutOpen) setFoodNotice((e as Error).message); // the menu is still open: say it there
+      else setNotice({ text: (e as Error).message });
     }
     setBusy("");
   }
@@ -342,7 +406,7 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
     e.preventDefault();
     if (busy) return;
     if (flow.step !== "details" && otp) {
-      if (flow.step === "pay") return void pay(otp.email, flow.token);
+      if (flow.step === "pay") return food.length ? setFoodOpen(true) : void pay(otp.email, flow.token);
       const code = String(new FormData(e.currentTarget as HTMLFormElement).get("otp") ?? "").replace(/\D/g, "");
       if (code.length !== 6) return setNotice({ text: "Enter the 6-digit code from your email." });
       return void verifyCode(otp.email, code);
@@ -355,6 +419,7 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
     slideTo({ step: "details" }, "email"); // name, phone, tier and seats are untouched
     setNotice(null);
     order.current = null;
+    setOwnFood({});
   }
 
   /** One slide panel: half the track. The off-screen panel is inert: no focus, clicks or screen reader. */
@@ -368,327 +433,260 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
 
   return (
     <>
-      {/* ---------- Passes ---------- */}
-      <section id="passes" aria-labelledby="passes-title">
-        <h2 id="passes-title" className="text-center text-2xl font-bold tracking-tight md:font-serif md:text-[2rem] md:font-semibold md:uppercase md:tracking-normal">
-          <span className="md:hidden">{p.phoneHeading}</span>
-          <span className="hidden md:inline">{p.heading}</span>
-        </h2>
-        <p className="mt-1.5 hidden text-center text-[1.0625rem] text-ink/75 md:block">{p.subtitle}</p>
+      {/* ---------- Left: the event, and what the ticket includes (the admin's Ticket Settings, live) ---------- */}
+      <section aria-labelledby="book-title" className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <p className="text-xs font-semibold uppercase tracking-wider text-vermilion-dark/80">{b.eyebrow}</p>
+          <h2 id="book-title" className="mt-3 font-serif text-4xl font-semibold leading-[1.1] text-[#1E1C1A] lg:text-5xl">
+            {b.title}
+          </h2>
+          <ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-stone-600">
+            {(
+              [
+                [CalendarDays, b.when],
+                [MapPin, b.where],
+                [Clock, b.length],
+              ] as const
+            ).map(([Icon, text]) => (
+              <li key={text} className="inline-flex items-center gap-1.5">
+                <Icon className="size-4 shrink-0 text-stone-500" strokeWidth={1.75} aria-hidden="true" />
+                {text}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-4 max-w-xl text-[1.0625rem] leading-relaxed text-stone-600">{b.summary}</p>
+          {ticket.perks.length > 0 && (
+            <>
+              <hr className="my-6 border-stone-200/80" />
+              <h3 className="text-xs font-semibold uppercase tracking-widest text-stone-500">{b.featuresLabel}</h3>
+              <ul className="mt-4 space-y-3">
+                {ticket.perks.map((perk, i) => {
+                  const icon = perkIcon(perk.icon); // none: the text keeps its place in line
+                  return (
+                    <li key={i} className="flex items-start gap-3 text-[0.9375rem] leading-snug text-[#1E1C1A]">
+                      <span className="grid size-5 shrink-0 place-items-center">
+                        {icon && <icon.Icon className="size-[18px] text-stone-700" strokeWidth={PERK_ICON_STROKE} aria-hidden="true" />}
+                      </span>
+                      {perk.text}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+          <p className="mt-6 text-sm text-stone-500">{b.note}</p>
+        </div>
 
-        {/* Up to three equal columns, centred, so switching a tier off in the admin doesn't leave a gap. */}
-        <div
-          role="radiogroup"
-          aria-labelledby="passes-title"
-          style={{ "--cols": passes.length } as React.CSSProperties}
-          className="mt-5 grid gap-4 md:mt-9 md:grid-cols-[repeat(var(--cols),minmax(0,24rem))] md:justify-center md:gap-5 lg:gap-7"
-        >
-          {passes.map((pass) => {
-            const id = pass.tierId;
-            const on = data.pass === id;
-            const soldOut = !available(pass);
-            const price = formatPrice(pass.priceInr);
-            const phonePerks = pass.perks.filter((perk) => perk.text.toLowerCase() !== pass.tagline.toLowerCase());
-            // Text-only perks line up with the text of the iconed ones, unless no perk has an icon.
-            const indent = pass.perks.some((perk) => perkIcon(perk.icon));
-            return (
-              <div
-                key={id}
-                className={`group crack-draw relative isolate rounded-xl border transition-[border-color,box-shadow,background-color,translate] duration-300 ease-out-expo md:rounded-lg ${soldOut ? "opacity-60" : ""} ${
-                  on
-                    ? "border-gold bg-[linear-gradient(170deg,#FAF3E3_0%,#F2E6CC_100%)] ring-1 ring-inset ring-gold shadow-[0_26px_46px_-30px_rgb(120_88_24/0.6)] md:-translate-y-1"
-                    : `${id === "premium" ? "border-ink/85 ring-1 ring-inset ring-ink/85 md:border-[#DED5C4] md:ring-0" : "border-[#DED5C4]"} bg-[#F8F5EE] shadow-[0_14px_30px_-24px_rgb(28_27_26/0.45)] hover:border-gold/70`
-                }`}
-              >
-                {/* The whole card is the radio. */}
-                <input
-                  type="radio"
-                  name="pass"
-                  value={id}
-                  checked={on}
-                  disabled={soldOut}
-                  onChange={() => choose(id)}
-                  aria-label={`${pass.name}, ${soldOut ? p.soldOut : price}`}
-                  className="absolute inset-0 z-10 size-full cursor-pointer appearance-none rounded-xl disabled:cursor-not-allowed md:rounded-lg"
-                />
+        {/* ---------- Right: the ticket. Two panels on a sliding track: details -> email code & Razorpay, then /my-pass ---------- */}
+        <div id="book-seat" className="scroll-mt-24 lg:col-span-5">
+          <form
+            ref={formRef}
+            noValidate
+            onSubmit={onSubmit}
+            onFocus={() => {
+              void loadRazorpay().catch(() => {}); // warm up; a real failure is reported at payment time
+            }}
+          >
+            <div className="crack-draw relative rounded-2xl border border-stone-200/80 bg-white shadow-sm">
+              {/* Kintsugi seams in two corners, clipped to the card (which itself lets the notches through). */}
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
+                <CornerCrack variant={1} className="absolute right-0 top-0 size-24 text-gold opacity-35" />
+                <CornerCrack variant={0} className="absolute bottom-0 left-0 size-20 rotate-180 text-gold opacity-35" />
+              </div>
 
-                {on && (
-                  <>
-                    <CornerCrack variant={0} className="absolute right-0 top-0 -z-10 size-24 text-gold md:size-28" />
-                    <CornerCrack variant={2} className="absolute bottom-0 left-0 -z-10 size-20 rotate-180 text-gold/80 md:size-24" />
-                  </>
-                )}
-                {!on && id === "premium" && (
-                  <CornerCrack variant={1} className="absolute bottom-0 right-0 -z-10 hidden size-20 rotate-90 text-gold/70 md:block" />
-                )}
-
-                {id === "standard" && (
-                  <span className="pointer-events-none absolute left-1/2 top-0 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-gold px-3 py-0.5 text-[0.8125rem] font-semibold uppercase tracking-[0.02em] text-white md:rounded-md md:bg-vermilion md:px-2.5 md:text-sm md:font-medium">
-                    <Star className="size-3.5 fill-current md:hidden" aria-hidden="true" />
-                    {p.popular}
-                  </span>
-                )}
-
-                {/* Phone: a radio row with a price chip. */}
-                <div className="flex gap-3 px-4 pb-4 pt-4 md:hidden">
-                  <span
-                    aria-hidden="true"
-                    className={`mt-6 grid size-6 shrink-0 place-items-center rounded-full transition-colors ${
-                      on ? "bg-gold text-white" : "border-2 border-[#BDB3A3]"
-                    }`}
-                  >
-                    {on && <Check className="size-4" strokeWidth={3} />}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between gap-3">
-                      <h3 className="text-lg font-bold leading-tight">{pass.name}</h3>
-                      <span className={`shrink-0 rounded-md px-2 py-0.5 text-base font-bold tabular-nums ${TIER_CHIP[id]}`}>{soldOut ? p.soldOut : price}</span>
-                    </div>
-                    {pass.tagline && <p className="mt-0.5 text-[0.9375rem] text-ink/75">{pass.tagline}</p>}
-                    {!soldOut && <SeatsBadge pass={pass} />}
-                    {phonePerks.length > 0 && (
-                      <p className="mt-1.5 text-[0.8125rem] leading-snug text-ink/90">
-                        {phonePerks.map((perk, i) => (
-                          <span key={i}>
-                            {i > 0 && <span className="mx-1 text-ink/45" aria-hidden="true">•</span>}
-                            {perk.text}
-                          </span>
-                        ))}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Larger screens: a centred card with the full list. */}
-                <div className="hidden h-full flex-col px-5 pb-6 pt-7 md:flex lg:px-7">
-                  <h3 className="text-center font-serif text-[1.375rem] font-semibold uppercase leading-tight">{pass.name}</h3>
-                  <p className="mt-2 text-center text-[2.375rem] font-bold leading-none tabular-nums">{price}</p>
-                  <div className="mt-2 text-center">
-                    <SeatsBadge pass={pass} />
-                  </div>
-                  {pass.perks.length > 0 && (
-                    <ul className="mt-6 grid gap-2 text-[0.9375rem] lg:text-base">
-                      {pass.perks.map((perk, i) => {
-                        const icon = perkIcon(perk.icon);
-                        return (
-                          <li key={i} className="flex items-start gap-2.5">
-                            {icon ? (
-                              <icon.Icon className="mt-[3px] size-[1.0625rem] shrink-0 text-ink/80" strokeWidth={PERK_ICON_STROKE} aria-hidden="true" />
-                            ) : (
-                              indent && <span className="w-[1.0625rem] shrink-0" aria-hidden="true" />
-                            )}
-                            {perk.text}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                  {/* At least 1.5rem above the button, and the button at the foot, so cards with fewer perks stay level. */}
-                  <span aria-hidden="true" className="block min-h-6 flex-1" />
-                  <span
-                    aria-hidden="true"
-                    className={`block rounded-md border py-2 text-center text-[1.0625rem] font-medium transition-colors ${
-                      on
-                        ? "border-vermilion bg-vermilion text-white shadow-[0_8px_18px_-10px_rgb(184_41_37/0.7)]"
-                        : id === "premium"
-                          ? "border-gold bg-[#F4E9D2] group-hover:bg-[#EFE0C2]"
-                          : "border-[#D6CCBB] bg-[#F3EFE6] group-hover:border-gold"
-                    }`}
-                  >
-                    {soldOut ? p.soldOut : p.select(pass.name)}
-                  </span>
+              <div className="relative flex flex-wrap items-center justify-between gap-2 px-5 pb-4 pt-5 sm:px-6">
+                <StepPill n={panel === 0 ? 1 : 2} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="rounded-full border border-line bg-white px-3 py-1 text-[0.8125rem] font-semibold tabular-nums">{b.perSeat(formatPrice(ticket.priceInr))}</p>
+                  <SeatsPill pass={ticket} />
                 </div>
               </div>
-            );
-          })}
+
+              {/* The perforation: a dashed tear line, a half-round notch bitten out of each edge. */}
+              <div aria-hidden="true" className="relative -mx-px h-4">
+                <span className="absolute inset-x-5 top-1/2 border-t border-dashed border-stone-300" />
+                <span className="absolute -left-2 top-0 size-4 rounded-full border border-stone-200/80 bg-[#F7F3EC] [clip-path:inset(0_0_0_50%)]" />
+                <span className="absolute -right-2 top-0 size-4 rounded-full border border-stone-200/80 bg-[#F7F3EC] [clip-path:inset(0_50%_0_0)]" />
+              </div>
+
+              <div className="relative px-5 pb-5 pt-3 sm:px-6">
+                {/* Only translate and opacity animate on the track; the viewport eases its height to the active panel. */}
+                <div className={`relative -mx-1.5 overflow-hidden transition-[height] ${SLIDE}`} style={viewportHeight ? { height: viewportHeight } : undefined}>
+                  <div className={`flex w-[200%] items-start transition-transform ${SLIDE} ${TRACK_X[panel]}`}>
+                    {/* ---- 1. Guest details ---- */}
+                    <div {...panelProps(0)}>
+                      <div className="space-y-4">
+                        <Field id="fullName" label={b.nameLabel} error={errors.fullName && b.nameError}>
+                          <input
+                            ref={nameRef}
+                            id="fullName"
+                            name="fullName"
+                            autoComplete="name"
+                            placeholder={b.namePlaceholder}
+                            onInput={recheck}
+                            aria-invalid={!!errors.fullName}
+                            aria-describedby={errors.fullName ? "fullName-error" : undefined}
+                            className={`${field} ${errors.fullName ? fieldError : fieldOk}`}
+                          />
+                        </Field>
+                        <Field id="phone" label={b.phoneLabel} error={errors.phone && b.phoneError}>
+                          <input
+                            ref={phoneRef}
+                            id="phone"
+                            name="phone"
+                            type="tel"
+                            inputMode="numeric"
+                            autoComplete="tel"
+                            maxLength={16}
+                            placeholder={b.phonePlaceholder}
+                            onInput={(e) => {
+                              cleanPhoneField(e.currentTarget);
+                              if (submitted || errors.phone) checkPhone();
+                            }}
+                            onBlur={(e) => {
+                              if (e.currentTarget.value.trim()) checkPhone(); // an untouched empty field waits for Send OTP
+                            }}
+                            aria-invalid={!!errors.phone}
+                            aria-describedby={errors.phone ? "phone-error" : undefined}
+                            className={`${field} tabular-nums ${errors.phone ? fieldError : fieldOk}`}
+                          />
+                        </Field>
+                        <Field id="email" label={b.emailLabel} error={errors.email && b.emailError}>
+                          <input
+                            ref={emailRef}
+                            id="email"
+                            name="email"
+                            type="email"
+                            inputMode="email"
+                            autoComplete="email"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            maxLength={254}
+                            placeholder={b.emailPlaceholder}
+                            onInput={recheck}
+                            aria-invalid={!!errors.email}
+                            aria-describedby={errors.email ? "email-error" : undefined}
+                            className={`${field} ${errors.email ? fieldError : fieldOk}`}
+                          />
+                        </Field>
+                        <Field id="seats" label={b.seatsLabel}>
+                          <div className={selectWrap}>
+                            <select
+                              id="seats"
+                              value={data.seats}
+                              disabled={!!blocked}
+                              onChange={(e) => {
+                                update({ seats: Number(e.target.value) });
+                                setAdjusted(0);
+                              }}
+                              aria-describedby={adjusted ? "seats-note" : undefined}
+                              className={`${select} ${fieldOk} tabular-nums disabled:cursor-not-allowed disabled:bg-[#F3EFE6] disabled:text-ink/50`}
+                            >
+                              {/* Locked when sold out, still showing the visitor's pick. */}
+                              {Array.from({ length: blocked ? data.seats : seatLimit(ticket) }, (_, i) => i + 1).map((n) => (
+                                <option key={n} value={n}>
+                                  {b.seatOption(n)}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown className={chevron} aria-hidden="true" />
+                          </div>
+                        </Field>
+                      </div>
+                      {/* Kept mounted so screen readers announce it. */}
+                      <p id="seats-note" role="status" className={adjusted ? "mt-2.5 flex items-center gap-1.5 text-sm text-ink/80" : ""}>
+                        {adjusted > 0 && (
+                          <>
+                            <Info className="size-4 shrink-0 text-gold" aria-hidden="true" />
+                            {b.seatsAdjusted(adjusted)}
+                          </>
+                        )}
+                      </p>
+                      <p aria-live="polite" className="mt-5 flex items-center justify-between gap-3 rounded-lg bg-[#F7F3EC] px-4 py-3 text-sm">
+                        <span>{b.totalFor(data.seats, foodCount)}</span>
+                        <strong className="text-base font-semibold tabular-nums">{total}</strong>
+                      </p>
+                      {/* No focus on press: blurring a bad number would show its error and shift the button before
+                          the click lands. The submit check shows it instead. */}
+                      <button
+                        type="submit"
+                        disabled={!!busy || !!blocked}
+                        aria-busy={!!busy}
+                        onMouseDown={(e) => e.preventDefault()}
+                        className={`${cta} mt-4 w-full ${blocked ? "cursor-not-allowed! bg-[#8C857C]! opacity-100!" : ""}`}
+                      >
+                        {blocked || (busy === "sending" ? b.sending : b.sendOtp)}
+                        {!busy && !blocked && <ArrowRight className="size-4" strokeWidth={2.5} aria-hidden="true" />}
+                      </button>
+                    </div>
+
+                    {/* ---- 2. Email code, then Razorpay ---- */}
+                    <div {...panelProps(1)}>
+                      {otp && (
+                        <OtpPanel
+                          email={otp.email}
+                          sentAt={otp.sentAt}
+                          verified={flow.step === "pay"}
+                          busy={busy}
+                          total={total}
+                          summary={orderLabel(ticket, data.seats) + (foodCount ? f.andFood(foodCount) : "")}
+                          inputRef={otpRef}
+                          onEditEmail={editEmail}
+                        />
+                      )}
+                      {otp && flow.step === "otp" && (
+                        <p className="mt-3 text-center text-xs text-muted">
+                          <ResendIn
+                            sentAt={otp.sentAt}
+                            busy={busy}
+                            onResend={async () => {
+                              await sendCode(otp.email);
+                              otpRef.current?.focus();
+                            }}
+                          />
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {notice && (
+                  <p role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-vermilion/30 bg-vermilion/5 px-3 py-2.5 text-sm font-medium text-vermilion-dark">
+                    <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {notice.text}{" "}
+                      {notice.passCode && <strong className="font-mono">{notice.passCode}</strong>}
+                    </span>
+                  </p>
+                )}
+              </div>
+            </div>
+            <p className="mt-3 text-center text-xs text-stone-500">{b.trust}</p>
+          </form>
         </div>
       </section>
 
-      {/* ---------- Form: one card, two panels on a sliding track: details -> email code & Razorpay, then /my-pass ---------- */}
-      <section id="book-seat" aria-labelledby="book-title" className="mt-7 md:mt-10">
-        <form
-          ref={formRef}
-          noValidate
-          onSubmit={onSubmit}
-          onFocus={() => {
-            void loadRazorpay().catch(() => {}); // warm up; a real failure is reported at payment time
-          }}
-        >
-          <div className="crack-draw relative isolate mx-auto w-full max-w-[1180px] overflow-hidden rounded-2xl border border-line bg-surface px-6 py-5 shadow-sm">
-            <CornerCrack variant={1} className="absolute right-0 top-0 -z-10 size-28 text-gold opacity-30" />
-            <CornerCrack variant={0} className="absolute bottom-0 left-0 -z-10 size-24 rotate-180 text-gold opacity-30" />
-            <h2 id="book-title" className="sr-only">
-              {b.heading}
-            </h2>
-
-            {/* Only translate and opacity animate on the track; the viewport eases its height to the active panel. */}
-            <div className={`relative -mx-1.5 overflow-hidden transition-[height] ${SLIDE}`} style={viewportHeight ? { height: viewportHeight } : undefined}>
-              <div className={`flex w-[200%] items-start transition-transform ${SLIDE} ${TRACK_X[panel]}`}>
-                {/* ---- 1. Details: one row on desktop ---- */}
-                <div {...panelProps(0)}>
-                  <StepPill n={1} />
-                  <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[1.2fr_1.1fr_1.3fr_1.25fr_0.75fr_auto]">
-                    <Field id="fullName" label={b.nameLabel} error={errors.fullName && b.nameError}>
-                      <input
-                        ref={nameRef}
-                        id="fullName"
-                        name="fullName"
-                        autoComplete="name"
-                        placeholder={b.namePlaceholder}
-                        onInput={recheck}
-                        aria-invalid={!!errors.fullName}
-                        aria-describedby={errors.fullName ? "fullName-error" : undefined}
-                        className={`${field} ${errors.fullName ? fieldError : fieldOk}`}
-                      />
-                    </Field>
-                    <Field id="phone" label={b.phoneLabel} error={errors.phone && b.phoneError}>
-                      <input
-                        ref={phoneRef}
-                        id="phone"
-                        name="phone"
-                        type="tel"
-                        inputMode="numeric"
-                        autoComplete="tel"
-                        maxLength={16}
-                        placeholder={b.phonePlaceholder}
-                        onInput={(e) => {
-                          cleanPhoneField(e.currentTarget);
-                          if (submitted || errors.phone) checkPhone();
-                        }}
-                        onBlur={(e) => {
-                          if (e.currentTarget.value.trim()) checkPhone(); // an untouched empty field waits for Send OTP
-                        }}
-                        aria-invalid={!!errors.phone}
-                        aria-describedby={errors.phone ? "phone-error" : undefined}
-                        className={`${field} tabular-nums ${errors.phone ? fieldError : fieldOk}`}
-                      />
-                    </Field>
-                    <Field id="email" label={b.emailLabel} error={errors.email && b.emailError}>
-                      <input
-                        ref={emailRef}
-                        id="email"
-                        name="email"
-                        type="email"
-                        inputMode="email"
-                        autoComplete="email"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        maxLength={254}
-                        placeholder={b.emailPlaceholder}
-                        onInput={recheck}
-                        aria-invalid={!!errors.email}
-                        aria-describedby={errors.email ? "email-error" : undefined}
-                        className={`${field} ${errors.email ? fieldError : fieldOk}`}
-                      />
-                    </Field>
-                    <Field id="pass" label={b.tierLabel}>
-                      <div className={selectWrap}>
-                        <select id="pass" value={data.pass} onChange={(e) => choose(e.target.value as PassId)} className={`${select} ${fieldOk}`}>
-                          {passes.map((x) => (
-                            <option key={x.tierId} value={x.tierId} disabled={!available(x)}>
-                              {available(x) ? passLabel(x) : `${x.name} (${p.soldOut})`}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className={chevron} aria-hidden="true" />
-                      </div>
-                    </Field>
-                    <Field id="seats" label={b.seatsLabel}>
-                      <div className={selectWrap}>
-                        <select
-                          id="seats"
-                          value={data.seats}
-                          disabled={!!blocked}
-                          onChange={(e) => {
-                            update({ seats: Number(e.target.value) });
-                            setAdjusted(0);
-                          }}
-                          aria-describedby={adjusted ? "seats-note" : undefined}
-                          className={`${select} ${fieldOk} tabular-nums disabled:cursor-not-allowed disabled:bg-[#F3EFE6] disabled:text-ink/50`}
-                        >
-                          {/* Locked on a sold-out tier, still showing the visitor's pick. */}
-                          {Array.from({ length: blocked ? data.seats : seatLimit(current) }, (_, i) => i + 1).map((n) => (
-                            <option key={n} value={n}>
-                              {b.seatOption(n)}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className={chevron} aria-hidden="true" />
-                      </div>
-                    </Field>
-                    {/* No focus on press: blurring a bad number would show its error and push the row down
-                        before the click lands. The submit check shows it instead. */}
-                    <button
-                      type="submit"
-                      disabled={!!busy || !!blocked}
-                      aria-busy={!!busy}
-                      onMouseDown={(e) => e.preventDefault()}
-                      className={`${cta} h-11 ${blocked ? "cursor-not-allowed! bg-[#8C857C]! opacity-100!" : ""}`}
-                    >
-                      {blocked || (busy === "sending" ? b.sending : b.sendOtp)}
-                      {!busy && !blocked && <ArrowRight className="size-4" strokeWidth={2.5} aria-hidden="true" />}
-                    </button>
-                  </div>
-                  {/* Kept mounted so screen readers announce it. */}
-                  <p id="seats-note" role="status" className={adjusted ? "mt-2.5 flex items-center gap-1.5 text-sm text-ink/80" : ""}>
-                    {adjusted > 0 && (
-                      <>
-                        <Info className="size-4 shrink-0 text-gold" aria-hidden="true" />
-                        {b.seatsAdjusted(adjusted)}
-                      </>
-                    )}
-                  </p>
-                </div>
-
-                {/* ---- 2. Email code, then Razorpay ---- */}
-                <div {...panelProps(1)}>
-                  <StepPill n={2} />
-                  {otp && (
-                    <OtpPanel
-                      email={otp.email}
-                      sentAt={otp.sentAt}
-                      verified={flow.step === "pay"}
-                      busy={busy}
-                      total={total}
-                      summary={orderLabel(current, data.seats)}
-                      inputRef={otpRef}
-                      onEditEmail={editEmail}
-                    />
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {notice && (
-              <p role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-vermilion/30 bg-vermilion/5 px-3 py-2.5 text-sm font-medium text-vermilion-dark">
-                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {notice.text}{" "}
-                  {notice.passCode && <strong className="font-mono">{notice.passCode}</strong>}
-                </span>
-              </p>
-            )}
-          </div>
-
-          {/* Under the card: the total, after the resend countdown on step 2. */}
-          <p className="mt-3 text-center text-xs text-muted">
-            {panel === 1 && otp && flow.step === "otp" && (
-              <>
-                <ResendIn
-                  sentAt={otp.sentAt}
-                  busy={busy}
-                  onResend={async () => {
-                    await sendCode(otp.email);
-                    otpRef.current?.focus();
-                  }}
-                />
-                <span className="mx-1.5" aria-hidden="true">•</span>
-              </>
-            )}
-            <span aria-live="polite">{b.total(data.seats, total)}</span>
-          </p>
-        </form>
-      </section>
+      <FoodModal
+        open={foodOpen}
+        items={food}
+        cart={cart}
+        limit={limit}
+        onQty={setQty}
+        count={foodCount}
+        foodTotal={foodTotal}
+        seatTotal={seatTotal}
+        busy={busy === "paying"}
+        notice={foodNotice}
+        onContinue={() => otp && flow.step === "pay" && void pay(otp.email, flow.token, cart)}
+        onSkip={() => {
+          setCart({});
+          if (otp && flow.step === "pay") void pay(otp.email, flow.token, {});
+        }}
+        onClose={() => {
+          setFoodOpen(false);
+          setFoodNotice("");
+        }}
+      />
 
       {/* ---------- Phone: the chosen pass, always one tap from booking ---------- */}
       <div
@@ -699,7 +697,7 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
       >
         <div className="mx-auto flex max-w-md items-center justify-between gap-3">
           <p aria-live="polite" className="min-w-0 text-[clamp(0.875rem,4.1vw,1.0625rem)] font-bold leading-tight">
-            {t.sticky.date} • {orderLabel(current, data.seats)}
+            {t.sticky.date} • {orderLabel(ticket, data.seats)}
           </p>
           <a href="#book-seat" className="btn-primary shrink-0 rounded-md px-4 py-2.5 text-base">
             {t.sticky.cta}
@@ -710,16 +708,16 @@ function Booking({ passes, onSale, onLive }: { passes: Pass[]; onSale: Pass[]; o
   );
 }
 
-/** "STEP 1 OF 3: ENTER DETAILS". Each panel carries its own, so it slides with the step. */
-function StepPill({ n, className = "" }: { n: 1 | 2 | 3; className?: string }) {
+/** "STEP 1 OF 3 • GUEST DETAILS", at the top of the ticket. */
+function StepPill({ n }: { n: 1 | 2 | 3 }) {
   return (
-    <p className={`mb-3 w-fit rounded-full bg-[#FBE9E7] px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-vermilion ${className}`}>
+    <p className="w-fit rounded-full bg-[#FBE9E7] px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-vermilion">
       {t.booking.stepOf(n, t.booking.steps[n - 1])}
     </p>
   );
 }
 
-/** Label, then the error (above the input, so the row's inputs stay on one line), then the control. */
+/** Label, then the error, then the control. */
 function Field({ id, label, error, children }: { id: string; label: string; error?: string | false; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
@@ -761,8 +759,8 @@ function ResendIn({ sentAt, busy, onResend }: { sentAt: number; busy: Busy; onRe
 }
 
 /**
- * Panel 2, one row on desktop: email | six code boxes | button. The boxes are drawn over one invisible
- * native input, so paste and iOS/Android code autofill keep working; it submits itself on the sixth digit.
+ * Panel 2, stacked: email, six code boxes, button. The boxes are drawn over one invisible native input, so
+ * paste and iOS/Android code autofill keep working; it submits itself on the sixth digit.
  * After verification (e.g. Razorpay was closed): the order and a Pay button, no second code needed.
  */
 function OtpPanel({ email, sentAt, verified, busy, total, summary, inputRef, onEditEmail }: {
@@ -784,8 +782,8 @@ function OtpPanel({ email, sentAt, verified, busy, total, summary, inputRef, onE
     busy === "verifying" ? b.verifying : busy === "paying" ? b.opening : busy === "confirming" ? b.confirming : busy === "redirecting" ? b.openingPass : verified ? b.pay(total) : b.verify(total);
 
   return (
-    <div className="flex flex-col items-center justify-between gap-4 py-2 lg:flex-row">
-      <div className="min-w-0 text-center text-sm leading-snug lg:flex-1 lg:basis-0 lg:text-left">
+    <div className="flex flex-col items-center gap-4 py-1">
+      <div className="min-w-0 text-center text-sm leading-snug">
         {verified ? (
           <span className="font-semibold text-[#116932]">
             <MailCheck className="mr-1 inline size-4 align-[-3px]" aria-hidden="true" />
@@ -795,7 +793,7 @@ function OtpPanel({ email, sentAt, verified, busy, total, summary, inputRef, onE
           b.otpSentTo
         )}{" "}
         <strong className="break-all font-semibold">{email}</strong>
-        <button type="button" onClick={onEditEmail} className="mx-auto mt-1 block text-xs font-medium text-vermilion underline underline-offset-2 hover:text-vermilion-dark lg:mx-0">
+        <button type="button" onClick={onEditEmail} className="mx-auto mt-1 block text-xs font-medium text-vermilion underline underline-offset-2 hover:text-vermilion-dark">
           {b.editEmail}
         </button>
       </div>
@@ -838,12 +836,10 @@ function OtpPanel({ email, sentAt, verified, busy, total, summary, inputRef, onE
         </div>
       )}
 
-      <div className="flex w-full justify-end lg:flex-1 lg:basis-0">
-        <button type="submit" disabled={!!busy} aria-busy={!!busy} className={`${cta} h-[44px] w-full lg:w-auto`}>
-          {label}
-          {!busy && (verified ? <Lock className="size-4" strokeWidth={2.5} aria-hidden="true" /> : <ArrowRight className="size-4" strokeWidth={2.5} aria-hidden="true" />)}
-        </button>
-      </div>
+      <button type="submit" disabled={!!busy} aria-busy={!!busy} className={`${cta} w-full`}>
+        {label}
+        {!busy && (verified ? <Lock className="size-4" strokeWidth={2.5} aria-hidden="true" /> : <ArrowRight className="size-4" strokeWidth={2.5} aria-hidden="true" />)}
+      </button>
     </div>
   );
 }

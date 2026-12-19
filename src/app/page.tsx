@@ -3,24 +3,26 @@ import HeroSection from "@/components/HeroSection";
 import BookingSection from "@/components/BookingSection";
 import AboutSection from "@/components/AboutSection";
 import Footer from "@/components/Footer";
-import { API_URL, type Pass } from "@/lib/api";
+import { API_URL, type FoodItem, type Pass } from "@/lib/api";
 
-/** Fresh on every request, so an edit on the admin Pass Tiers page shows on the next page load. null if the API is down. */
-async function loadPasses(): Promise<Pass[] | null> {
-  const res = await fetch(`${API_URL}/api/passes`, { cache: "no-store" }).catch(() => null);
-  if (!res?.ok) return null;
-  return ((await res.json()) as { passes: Pass[] }).passes;
+/** Fresh on every request, so admin edits show on the next page load (and live after that). null if the API is down. */
+async function load<T>(path: string): Promise<T | null> {
+  const res = await fetch(`${API_URL}/api${path}`, { cache: "no-store" }).catch(() => null);
+  return res?.ok ? ((await res.json()) as T) : null;
 }
 
 export default async function Page() {
-  const passes = await loadPasses();
+  const [passes, food] = await Promise.all([load<{ passes: Pass[] }>("/passes"), load<{ food: FoodItem[] }>("/food")]);
   return (
     <>
       <Navbar />
       <main>
         <HeroSection />
-        <div className="mx-auto max-w-[76rem] px-4 pb-10 pt-7 sm:px-8 md:pb-14 md:pt-12">
-          <BookingSection passes={passes} />
+        {/* Warm cream band. Its colour is also the ticket's perforation notches (BookingSection). */}
+        <div className="bg-[#F7F3EC]">
+          <div className="mx-auto max-w-6xl px-4 py-12">
+            <BookingSection passes={passes?.passes ?? null} food={food?.food ?? []} />
+          </div>
         </div>
         <AboutSection />
       </main>
